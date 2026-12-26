@@ -20,7 +20,7 @@
     "dist:linux": "node scripts/package-desktop.cjs dist linux"
   },
   "dependencies": {
-    "@peculiar/x509": "2.1.0",
+    "@peculiar/x509": "3.1.0",
     "reflect-metadata": "0.2.2"
   },
   "devDependencies": {
