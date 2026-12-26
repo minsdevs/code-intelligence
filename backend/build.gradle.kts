@@ -5,9 +5,9 @@ import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 plugins {
     java
-    id("org.springframework.boot") version "4.1.1"
+    id("org.springframework.boot") version "4.2.1"
     id("io.spring.dependency-management") version "1.1.7"
-    id("com.diffplug.spotless") version "8.10.0"
+    id("com.diffplug.spotless") version "8.12.0"
 }
 
 group = "dev.codeintelligence"
@@ -28,15 +28,15 @@ repositories {
 // with older transitive members. See docs/audit/pre-release-candidate-2026-10-05.md.
 dependencyManagement {
     imports {
-        mavenBom("org.springframework:spring-framework-bom:7.0.9")
-        mavenBom("com.fasterxml.jackson:jackson-bom:2.21.7")
-        mavenBom("tools.jackson:jackson-bom:3.1.7")
-        mavenBom("io.netty:netty-bom:4.2.17.Final")
-        mavenBom("org.apache.logging.log4j:log4j-bom:2.25.5")
+        mavenBom("org.springframework:spring-framework-bom:7.1.1")
+        mavenBom("com.fasterxml.jackson:jackson-bom:2.23.1")
+        mavenBom("tools.jackson:jackson-bom:3.3.1")
+        mavenBom("io.netty:netty-bom:4.2.22.Final")
+        mavenBom("org.apache.logging.log4j:log4j-bom:2.26.1")
     }
     dependencies {
-        dependency("org.postgresql:postgresql:42.7.12")
-        dependencySet("org.apache.tomcat.embed:11.0.26") {
+        dependency("org.postgresql:postgresql:42.7.15")
+        dependencySet("org.apache.tomcat.embed:11.0.30") {
             entry("tomcat-embed-core")
             entry("tomcat-embed-el")
             entry("tomcat-embed-websocket")
@@ -56,14 +56,14 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.eclipse.jgit:org.eclipse.jgit:7.7.1.202607240634-r")
-    implementation("com.github.javaparser:javaparser-symbol-solver-core:3.28.2")
+    implementation("com.github.javaparser:javaparser-symbol-solver-core:3.29.0")
     // jsqlparser 5.3 declares its JMH benchmark harness (and with it jopt-simple and commons-math3)
     // in compile scope; no parser class references it, so it stays out of the product runtime.
-    implementation("com.github.jsqlparser:jsqlparser:5.3") {
+    implementation("com.github.jsqlparser:jsqlparser:5.4") {
         exclude(group = "org.openjdk.jmh")
     }
     implementation("org.flywaydb:flyway-database-postgresql")
-    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.0")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
@@ -79,7 +79,7 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testImplementation("org.awaitility:awaitility")
-    testImplementation("com.tngtech.archunit:archunit-junit5:1.5.0")
+    testImplementation("com.tngtech.archunit:archunit-junit5:1.5.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
