@@ -24,7 +24,7 @@
     "reflect-metadata": "0.2.2"
   },
   "devDependencies": {
-    "electron": "44.9.1",
+    "electron": "45.8.2",
     "electron-builder": "26.15.3"
   },
   "overrides": {
