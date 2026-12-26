@@ -10,7 +10,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { spawnSync } = require('node:child_process');
 const { createBackupPostgres, validateBackupSummary, BackupPostgresError, LIMITS } = require('../src/backup-postgres.cjs');
-const { createBackupExportPolicy, createBackupRestorePolicy, REVIEWED_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA } = require('../src/backup-export-policy.cjs');
+const { createBackupExportPolicy, createBackupRestorePolicy, REVIEWED_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA, TABLE_ADDED_IN, REVIEWED_V30_SCHEMA } = require('../src/backup-export-policy.cjs');
 const policy = createBackupExportPolicy(REVIEWED_SCHEMA);
 const migrationRoot = path.resolve(__dirname, '../../backend/src/main/resources/db/migration');
 const ID = '9007199254740993', OTHER_ID = '9007199254740995';
@@ -29,8 +29,8 @@ const functions = ['guard_ai_cost_immutability', 'protect_sealed_source_entry', 
 // Mirrors the reviewed inventories: V27 lacks the V29 scope columns, V26 also the V27 outcome columns/table.
 function legacyCatalog(current, version) {
   const catalog = copy(current);
-  catalog.tables = catalog.tables.filter(t => t.name !== 'file_capability_outcomes');
-  if (version === 29) return catalog;
+  catalog.tables = catalog.tables.filter(t => !Object.hasOwn(TABLE_ADDED_IN, t.name) || TABLE_ADDED_IN[t.name] <= version);
+  if (version >= 29) return catalog;
   for (const table of catalog.tables.filter(t => ['local_source_approvals', 'job_local_source_inputs'].includes(t.name))) {
     table.columns = table.columns.filter(c => c.name !== 'scope');
   }
@@ -273,7 +273,7 @@ test('read-only snapshot waits for catalog and owner validation before selecting
   const f = await fixture(t); const rows = [];
   const result = await f.adapter.exportRows({ writeRow: row => rows.push(row) });
   assert.deepEqual(rows, [user()]); assert.equal(result.ownerUserId, ID); assert.equal(result.rowCount, '1');
-  assert.equal(Object.keys(result.tableCounts).length, 54); assert.equal(Object.keys(result.tableSha256).length, 54);
+  assert.equal(Object.keys(result.tableCounts).length, 55); assert.equal(Object.keys(result.tableSha256).length, 55);
   assert.equal(result.catalogSha256, sha(canonical(f.originalHeader.catalog)));
   const c = f.calls[0]; assert.match(c.chunks[0], /repeatable read read only/); assert.match(c.chunks[1], /'kind','header'/);
   assert(!c.chunks[1].includes("'kind','row'")); assert(c.args.includes('-X')); assert(c.args.includes('--file=-'));
@@ -283,6 +283,8 @@ test('read-only snapshot waits for catalog and owner validation before selecting
   assert.match(c.chunks.join(''), /from public\."snapshot_inventory_measurements" order by "snapshot_id"/);
   // V30: the per-file capability table has a composite key and no id column; its export orders by that key.
   assert.match(c.chunks.join(''), /from public\."file_capability_outcomes" order by "file_id","capability"/);
+  // V31: the generation settings table is keyed by its user and has no id column either.
+  assert.match(c.chunks.join(''), /from public\."user_ai_generation_settings" order by "user_id"/);
   // Every reviewed table without an id column must export by an explicit key, never by a missing "id".
   for (const table of REVIEWED_SCHEMA.tables.filter(t => !t.columns.some(column => column.name === 'id') && policy.columnsFor(t.name).length)) {
     assert.doesNotMatch(c.chunks.join(''), new RegExp(`from public\\."${table.name}" order by "id"`), table.name);
@@ -633,7 +635,7 @@ function legacySummary(h, rows) {
   const result = summaryFor(h, rows); result.schema = REVIEWED_V26_SCHEMA;
   result.catalogSha256 = sha(canonical(legacyCatalog(h.catalog, 26)));
   delete result.tableCounts.snapshot_inventory_measurements; delete result.tableSha256.snapshot_inventory_measurements;
-  delete result.tableCounts.file_capability_outcomes; delete result.tableSha256.file_capability_outcomes;
+  for (const name of Object.keys(TABLE_ADDED_IN)) { delete result.tableCounts[name]; delete result.tableSha256[name]; }
   return result;
 }
 test('V26 restore authenticates legacy catalog and original hashes, then reads back only honest V27 defaults', async t => {
@@ -661,7 +663,7 @@ test('V26 restore rejects current catalog masquerading as legacy and preserves o
 function v27Summary(h, rows) {
   const result = summaryFor(h, rows); result.schema = REVIEWED_V27_SCHEMA;
   result.catalogSha256 = sha(canonical(legacyCatalog(h.catalog, 27)));
-  delete result.tableCounts.file_capability_outcomes; delete result.tableSha256.file_capability_outcomes;
+  for (const name of Object.keys(TABLE_ADDED_IN)) { delete result.tableCounts[name]; delete result.tableSha256[name]; }
   return result;
 }
 test('V27 restore authenticates the pinned V27 catalog and loads unchanged rows into the V29 schema', async t => {
@@ -682,6 +684,18 @@ test('V27 restore authenticates the pinned V27 catalog and loads unchanged rows 
   for (const table of ['users', 'files', 'notes']) assert.equal(result.tableSha256[table], expected.tableSha256[table]);
   assert.equal(result.tableCounts.files, '1'); assert.equal(result.tableCounts.notes, '1');
   assert.doesNotMatch(f.calls[1].chunks.join(''), /"scope"|insert into public\."(?:local_source_approvals|job_local_source_inputs)"/);
+});
+test('V30 restore authenticates the pinned V30 catalog and leaves only the V31 table empty', async t => {
+  const f = await staging(t); const rows = [user(), note()]; f.controls.rows = rows;
+  const expected = summaryFor(f.originalHeader, rows); expected.schema = REVIEWED_V30_SCHEMA;
+  expected.catalogSha256 = sha(canonical(legacyCatalog(f.originalHeader.catalog, 30)));
+  delete expected.tableCounts.user_ai_generation_settings; delete expected.tableSha256.user_ai_generation_settings;
+  const result = await f.adapter.loadRows(loadOptions(f, rows, { expected }));
+  assert.equal(result.tableCounts.user_ai_generation_settings, '0'); assert.equal(result.tableSha256.user_ai_generation_settings, sha(''));
+  for (const table of ['users', 'notes', 'file_capability_outcomes']) assert.equal(result.tableSha256[table], expected.tableSha256[table]);
+  const other = await staging(t);
+  assert.throws(() => other.adapter.assertRestoreCompatibility({ expected: { ...expected,
+    catalogSha256: sha(canonical(legacyCatalog(f.originalHeader.catalog, 29))) }, liveOwnerUserId: ID }), { code: 'BACKUP_PG_SCHEMA' });
 });
 test('archives claiming an unknown, partial or hybrid migration inventory are refused before staging input', async t => {
   const future = schema => ({ ...schema, migrations: [...schema.migrations,
@@ -707,7 +721,7 @@ test('staging requires exactly the pinned V26 then V27 legacy catalogs before th
       { code: 'BACKUP_PG_STAGING' });
   }
   const f = await staging(t);
-  assert.match(f.calls[0].chunks.join(''), /'kind','legacyCatalog','version',26,[\s\S]*'kind','legacyCatalog','version',27,[\s\S]*'kind','legacyCatalog','version',29,/);
+  assert.match(f.calls[0].chunks.join(''), /'kind','legacyCatalog','version',26,[\s\S]*'kind','legacyCatalog','version',27,[\s\S]*'kind','legacyCatalog','version',29,[\s\S]*'kind','legacyCatalog','version',30,/);
 });
 
 // Opt-in native compatibility proof: a fresh private cluster, never an existing profile/port.

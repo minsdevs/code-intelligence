@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -19,20 +20,21 @@ public class AiSettingsService {
 
     private static final int MAX_API_KEY_LENGTH = 4096;
 
-    public record SettingView(
-            String provider, String model, String keyMasked, boolean keySet, String state, int activeRequests) {}
+    /** Same shape as MODEL_ID in desktop/src/ai-model-contracts.cjs. */
+    private static final Pattern MODEL_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
 
-    public record ModelView(
-            String id,
-            boolean supportsStreaming,
-            boolean supportsTools,
-            boolean supportsReasoning,
-            boolean supportsVision,
-            int maxContextTokens) {}
+    public record SettingView(
+            String provider,
+            String model,
+            String reasoningEffort,
+            int maxOutputTokens,
+            String keyMasked,
+            boolean keySet,
+            String state,
+            int activeRequests) {}
 
     private final UserAiSettingRepository repository;
     private final TokenCryptoService crypto;
-    private final AiProperties properties;
     private final AIProviderFactory providerFactory;
     private final TransactionTemplate transactions;
     private final AiPreferenceStore preferences;
@@ -42,19 +44,17 @@ public class AiSettingsService {
     public AiSettingsService(
             UserAiSettingRepository repository,
             TokenCryptoService crypto,
-            AiProperties properties,
             AIProviderFactory providerFactory,
             PlatformTransactionManager transactionManager,
             AiPreferenceStore preferences,
             AiDispatchGate gate) {
-        this(repository, crypto, properties, providerFactory, transactionManager, preferences, gate, null);
+        this(repository, crypto, providerFactory, transactionManager, preferences, gate, null);
     }
 
     @Autowired
     public AiSettingsService(
             UserAiSettingRepository repository,
             TokenCryptoService crypto,
-            AiProperties properties,
             AIProviderFactory providerFactory,
             PlatformTransactionManager transactionManager,
             AiPreferenceStore preferences,
@@ -62,7 +62,6 @@ public class AiSettingsService {
             AiDesktopGateway desktop) {
         this.repository = repository;
         this.crypto = crypto;
-        this.properties = properties;
         this.providerFactory = providerFactory;
         this.transactions = new TransactionTemplate(transactionManager);
         // A control operation must commit before the admission monitor is released, even if the
@@ -81,9 +80,12 @@ public class AiSettingsService {
                     : Optional.empty();
             String state =
                     "ENABLED".equals(preference.state()) && key.isEmpty() ? "RECONNECT_REQUIRED" : preference.state();
+            AiGeneration generation = preferences.generation(userId);
             return new SettingView(
                     preference.provider(),
-                    effectiveModel(preference.provider(), preference.model()),
+                    preference.model(),
+                    generation.reasoningEffort(),
+                    generation.maxOutputTokens(),
                     key.map(value -> mask(value.apiKey())).orElse(null),
                     key.isPresent(),
                     state,
@@ -94,33 +96,56 @@ public class AiSettingsService {
     /** Returns the decrypted key (server-side only; never serialized to responses). */
     @Transactional(readOnly = true)
     public Optional<StoredKey> getKey(long userId) {
-        return preferences.activeCredential(userId).flatMap(setting -> {
-            String key;
-            try {
-                key = crypto.decrypt(setting.keyVersion(), setting.nonce(), setting.encryptedKey());
-            } catch (IllegalStateException unreadableCredential) {
-                // A lost wrapping key, unknown key version or damaged ciphertext needs reconnect.
-                // Only decryption is covered: database failures must still surface as failures.
-                return Optional.empty();
-            }
-            String model = effectiveModel(setting.provider(), setting.model());
-            if (!StringUtils.hasText(key)
-                    || key.length() > MAX_API_KEY_LENGTH
-                    || !supportsModel(setting.provider(), model)) return Optional.empty();
-            return Optional.of(new StoredKey(setting.provider(), model, key, setting.revision()));
-        });
+        // Without a chosen model there is nothing to connect to: no model is ever filled in.
+        return preferences
+                .activeCredential(userId)
+                .filter(setting -> validModel(setting.model()))
+                .flatMap(setting -> decrypt(setting)
+                        .map(key -> new StoredKey(
+                                setting.provider(), setting.model(), setting.generation(), key, setting.revision())));
     }
 
-    public SettingView set(long userId, String provider, String model, String apiKey) {
-        gate.requireSafety();
-        String normalizedProvider = provider == null ? "" : provider.strip().toLowerCase(Locale.ROOT);
-        if (!"openai".equals(normalizedProvider) && !"gemini".equals(normalizedProvider)) {
+    private Optional<String> decrypt(AiPreferenceStore.ActiveCredential setting) {
+        try {
+            return Optional.of(crypto.decrypt(setting.keyVersion(), setting.nonce(), setting.encryptedKey()))
+                    .filter(key -> StringUtils.hasText(key) && key.length() <= MAX_API_KEY_LENGTH);
+        } catch (IllegalStateException unreadableCredential) {
+            // A lost wrapping key, unknown key version or damaged ciphertext needs reconnect.
+            // Only decryption is covered: database failures must still surface as failures.
+            return Optional.empty();
+        }
+    }
+
+    /** The saved key can be reused for a new model even when the saved model itself is unusable. */
+    private Optional<String> storedApiKey(long userId, String provider) {
+        return preferences
+                .activeCredential(userId)
+                .filter(setting -> provider.equals(setting.provider()))
+                .flatMap(this::decrypt);
+    }
+
+    private String supportedProvider(String provider) {
+        String normalized = provider == null ? "" : provider.strip().toLowerCase(Locale.ROOT);
+        if (!"openai".equals(normalized) && (isDesktop() || !"gemini".equals(normalized))) {
             throw new InvalidAiSettingsException("Choose a supported AI provider.");
         }
+        return normalized;
+    }
+
+    public SettingView set(
+            long userId,
+            String provider,
+            String model,
+            String reasoningEffort,
+            Integer maxOutputTokens,
+            String apiKey) {
+        gate.requireSafety();
+        String normalizedProvider = supportedProvider(provider);
         String normalizedModel = model == null ? "" : model.strip();
-        if (!supportsModel(normalizedProvider, normalizedModel)) {
-            throw new InvalidAiSettingsException("Choose a supported model for this provider.");
+        if (!validModel(normalizedModel)) {
+            throw new InvalidAiSettingsException("Choose a model from the provider's list.");
         }
+        AiGeneration generation = AiGeneration.validated(normalizedProvider, reasoningEffort, maxOutputTokens);
         String key = apiKey == null ? "" : apiKey.strip();
         if (key.length() > MAX_API_KEY_LENGTH) {
             throw new InvalidAiSettingsException("API key exceeds the 4096 character limit.");
@@ -130,10 +155,7 @@ public class AiSettingsService {
         PendingConnection pending = gate.control(() -> transactions.execute(status -> {
             String selectedKey = suppliedKey;
             if (!StringUtils.hasText(selectedKey)) {
-                selectedKey = getKey(userId)
-                        .filter(value -> normalizedProvider.equals(value.provider()))
-                        .map(StoredKey::apiKey)
-                        .orElse("");
+                selectedKey = storedApiKey(userId, normalizedProvider).orElse("");
             }
             if (!StringUtils.hasText(selectedKey)) {
                 throw new InvalidAiSettingsException("Enter an API key before saving this provider.");
@@ -145,7 +167,7 @@ public class AiSettingsService {
         if (!isDesktop())
             gate.call(userId, () -> preferences.revisionMatches(userId, pending.revision(), false), () -> {
                 providerFactory
-                        .create(normalizedProvider, pending.apiKey(), normalizedModel)
+                        .create(normalizedProvider, pending.apiKey(), normalizedModel, generation)
                         .testConnection();
                 return null;
             });
@@ -154,6 +176,7 @@ public class AiSettingsService {
             if (!preferences.enable(userId, pending.revision(), normalizedProvider, normalizedModel)) {
                 throw new AiSettingsChangedException();
             }
+            preferences.saveGeneration(userId, generation);
             Optional<UserAiSetting> current = repository.findByUserId(userId);
             UserAiSetting setting =
                     current.orElseGet(() -> new UserAiSetting(userId, normalizedProvider, normalizedModel, encrypted));
@@ -162,6 +185,8 @@ public class AiSettingsService {
             return new SettingView(
                     normalizedProvider,
                     normalizedModel,
+                    generation.reasoningEffort(),
+                    generation.maxOutputTokens(),
                     mask(pending.apiKey()),
                     true,
                     "ENABLED",
@@ -169,15 +194,20 @@ public class AiSettingsService {
         }));
     }
 
-    @Transactional(readOnly = true)
-    public List<ModelView> models(String provider) {
-        if (isDesktop())
-            return "openai".equals(provider)
-                    ? List.of(new ModelView(AiDesktopGateway.MODEL, false, false, false, false, 128000))
-                    : List.of();
-        return properties.models(provider).stream()
-                .map(model -> new ModelView(model, false, false, false, false, properties.maxContextTokens()))
-                .toList();
+    /** Runs only when the user asks. A typed key is used once and not stored. */
+    public List<AIProvider.Model> models(long userId, String provider, String apiKey) {
+        gate.requireSafety();
+        String normalizedProvider = supportedProvider(provider);
+        String key = apiKey == null ? "" : apiKey.strip();
+        if (key.isEmpty())
+            key = storedApiKey(userId, normalizedProvider).orElseThrow(AiModelListException::keyRequired);
+        if (key.length() > MAX_API_KEY_LENGTH || key.chars().anyMatch(c -> c <= 0x20 || c == 0x7f))
+            throw AiModelListException.keyRejected();
+        return isDesktop()
+                ? desktop.models(userId, crypto.encrypt(key))
+                : providerFactory
+                        .create(normalizedProvider, key, "", AiGeneration.UNSAVED)
+                        .models();
     }
 
     public SettingView clear(long userId) {
@@ -216,13 +246,8 @@ public class AiSettingsService {
         return key.substring(0, 4) + "…" + key.substring(key.length() - 4);
     }
 
-    private String effectiveModel(String provider, String model) {
-        if (StringUtils.hasText(model)) {
-            return model;
-        }
-        if (provider == null) return null;
-        if (isDesktop()) return "openai".equals(provider) ? AiDesktopGateway.MODEL : "";
-        return properties.models(provider).stream().findFirst().orElse("");
+    static boolean validModel(String model) {
+        return model != null && MODEL_ID.matcher(model).matches();
     }
 
     private boolean isDesktop() {
@@ -233,12 +258,6 @@ public class AiSettingsService {
         return isDesktop() ? desktop.activeRequests() : gate.activeRequests(userId);
     }
 
-    private boolean supportsModel(String provider, String model) {
-        return isDesktop()
-                ? "openai".equals(provider) && AiDesktopGateway.MODEL.equals(model)
-                : properties.supportsModel(provider, model);
-    }
-
     private record PendingConnection(long revision, String apiKey) {
         @Override
         public String toString() {
@@ -246,7 +265,7 @@ public class AiSettingsService {
         }
     }
 
-    public record StoredKey(String provider, String model, String apiKey, long revision) {
+    public record StoredKey(String provider, String model, AiGeneration generation, String apiKey, long revision) {
         @Override
         public String toString() {
             return "StoredKey[redacted]";

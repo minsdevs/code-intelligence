@@ -2,12 +2,15 @@ package dev.codeintelligence.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,8 +73,18 @@ class LegacyMigrationWalkTest {
                     "insert into finding_judgments(id,user_id,project_id,stable_key,status,reason,rule_id,rule_version,"
                             + "evidence_fingerprint) values (8106,9001,8001,'legacy-key','ACCEPTED','keep judgment','rule','1','fp')"),
             30,
-            List.of("insert into file_capability_outcomes(file_id,capability,status,reason) "
-                    + "values (8004,'S','SUCCESS','legacy-capability')"));
+            List.of(
+                    "insert into file_capability_outcomes(file_id,capability,status,reason) "
+                            + "values (8004,'S','SUCCESS','legacy-capability')",
+                    // A budget still in micro-USD, activated before the token unit exists.
+                    "insert into ai_budget_gate(installation_id,owner_user_id,policy_revision,policy_sha256,"
+                            + "daily_limit_micro_usd,monthly_limit_micro_usd,reconciliation_required,"
+                            + "legacy_liability_unresolved,journal_hash,journal_projection_sha256) "
+                            + "values ('legacy-installation',9001,4,repeat('c',64),1000000,20000000,false,false,"
+                            + "repeat('d',64),repeat('e',64))"),
+            31,
+            List.of("insert into user_ai_generation_settings(user_id,reasoning_effort,max_output_tokens) "
+                    + "values (9001,'high',8192)"));
 
     private static final Map<String, String> PROJECTIONS = new LinkedHashMap<>();
 
@@ -92,6 +105,7 @@ class LegacyMigrationWalkTest {
         PROJECTIONS.put("task", "select to_jsonb(t) from tasks t where id=8103");
         PROJECTIONS.put("taskGoal", "select to_jsonb(t) from task_goals t where id=8104");
         PROJECTIONS.put("aiSetting", "select to_jsonb(t) from user_ai_settings t where id=8105");
+        PROJECTIONS.put("aiGeneration", "select to_jsonb(t) from user_ai_generation_settings t where user_id=9001");
         PROJECTIONS.put("findingJudgment", "select to_jsonb(t) from finding_judgments t where id=8106");
     }
 
@@ -110,7 +124,8 @@ class LegacyMigrationWalkTest {
             Map.entry("taskGoal", 13),
             Map.entry("aiSetting", 15),
             Map.entry("findingJudgment", 19),
-            Map.entry("fileCapability", 30));
+            Map.entry("fileCapability", 30),
+            Map.entry("aiGeneration", 31));
 
     @Test
     void everyFlywayStepPreservesSentinelsAndLegacyResultsStayUnmeasured() throws Exception {
@@ -167,6 +182,15 @@ class LegacyMigrationWalkTest {
         assertThat(single("select (select count(*) from source_manifests) + (select count(*) from analysis_generations)"
                         + " + (select count(*) from source_blobs)"))
                 .isEqualTo("0");
+        // V31: a dollar limit is never read as a token limit, and the policy hash matches AiCostLedger's.
+        assertThat(single("select concat_ws(' ', daily_limit_micro_usd, monthly_limit_micro_usd, policy_revision,"
+                        + " reconciliation_required) from ai_budget_gate where installation_id='legacy-installation'"))
+                .isEqualTo("0 0 5 t");
+        assertThat(single("select policy_sha256 from ai_budget_gate where installation_id='legacy-installation'"))
+                .isEqualTo(HexFormat.of()
+                        .formatHex(MessageDigest.getInstance("SHA-256")
+                                .digest("AI_BUDGET_POLICY_1\nlegacy-installation\n9001\n5\n0\n0"
+                                        .getBytes(StandardCharsets.UTF_8))));
         assertThat(single("select count(*)::text from flyway_schema_history where success is not true"))
                 .isEqualTo("0");
         Map<String, Object> report = new LinkedHashMap<>();

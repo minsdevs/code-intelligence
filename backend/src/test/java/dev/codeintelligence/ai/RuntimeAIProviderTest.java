@@ -14,8 +14,8 @@ class RuntimeAIProviderTest {
     void resolvesOnlyTheRequestingUsersStoredKey() {
         AiSettingsService settings = mock(AiSettingsService.class);
         when(settings.getKey(17L)).thenReturn(Optional.empty());
-        AIProviderConfig.RuntimeAIProvider provider =
-                new AIProviderConfig.RuntimeAIProvider(settings, (name, key, model) -> new NoOpAIProvider());
+        AIProviderConfig.RuntimeAIProvider provider = new AIProviderConfig.RuntimeAIProvider(
+                settings, (name, key, model, generation) -> new NoOpAIProvider());
 
         boolean enabled = provider.resolve(17L).enabled();
 

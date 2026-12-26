@@ -10,7 +10,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { encryptFile, decryptFile } = require('./backup-archive.cjs');
 const { createBackupPayload, readBackupPayload } = require('./backup-payload.cjs');
-const { upgradeV26FileRow } = require('./backup-export-policy.cjs');
+const { upgradeV26FileRow, TABLE_ADDED_IN } = require('./backup-export-policy.cjs');
 const { BackupPostgresError } = require('./backup-postgres.cjs');
 const { createBackupSourceInventory } = require('./backup-source-selection.cjs');
 const { createBackupCostCollector, buildMaintenanceMergeInputs, maintenanceProjectionDigest,
@@ -654,9 +654,9 @@ async function copySelectedFile(selected, destination, created) {
       if (expected.summary.schema.migrations.length === 26
           && (observed.value.summary.tableCounts.snapshot_inventory_measurements !== '0'
           || observed.value.summary.tableSha256.snapshot_inventory_measurements !== crypto.createHash('sha256').digest('hex'))) fail();
-      if (expected.summary.schema.migrations.length < 30
-          && (observed.value.summary.tableCounts.file_capability_outcomes !== '0'
-          || observed.value.summary.tableSha256.file_capability_outcomes !== crypto.createHash('sha256').digest('hex'))) fail();
+      for (const [name, version] of Object.entries(TABLE_ADDED_IN)) if (expected.summary.schema.migrations.length < version
+          && (observed.value.summary.tableCounts[name] !== '0'
+          || observed.value.summary.tableSha256[name] !== crypto.createHash('sha256').digest('hex'))) fail();
       await ports.prepareResume({ transactionId, restored: true, recovery: true });
       if (active.phase !== 'COMPLETED') await records.append({ transactionId, phase: 'HEALTH_VERIFIED', data: { checked: true } });
       const finalize = async () => {

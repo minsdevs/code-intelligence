@@ -106,13 +106,12 @@ async function fixture(t, patch = {}) {
   }
   const model = {
     provider: 'openai', model: 'fixture-model', operation: 'CHAT', endpointId: 'openai.chat', adapterVersion: 'fixture-adapter',
-    tokenizerId: 'fixture-token-bound', tokenizerVersion: '1', costContractSha256: sha('fixture bound'), priceVersion: 'fixture-price',
-    priceSha256: sha('fixture price'), verifiedAtEpochMs: Date.now(), inputTokenLimit: '1000', embeddingTokenLimit: '0', outputTokenLimit: '100',
-    rates: { inputMicroUsdPerMillion: '1000000', cachedInputMicroUsdPerMillion: '500000', outputMicroUsdPerMillion: '2000000',
-      embeddingMicroUsdPerMillion: '0', fixedMicroUsd: '3' },
+    tokenizerId: 'fixture-token-bound', tokenizerVersion: '1', costContractSha256: sha('fixture bound'), priceVersion: 'token-count-v1',
+    priceSha256: sha('fixture unit'), inputTokenLimit: '1000', embeddingTokenLimit: '0', outputTokenLimit: '100',
     validateBody: (body, binding) => body.model === binding.model && body.max_tokens === Number(binding.outputTokenMax)
       && typeof body.prompt === 'string' && Object.keys(body).every(k => ['model', 'max_tokens', 'prompt'].includes(k)),
     inputBound: () => ({ inputTokens: '10', embeddingInputTokens: '0' }), readUsage: value => value.usage,
+    readRejection: (statusCode, value) => value.error,
   };
   const pg = { version: 1, complete: true,
     gate: { installationId: secrets.localIdentity, ownerUserId: '1', policyRevision: '3', policySha256: sha('fixture policy'),
@@ -164,12 +163,16 @@ async function fixture(t, patch = {}) {
         gateway = await openDesktopAiGateway({ installationId: secrets.localIdentity, runningBuild: '100', temporaryRoot,
           tokenEncryptionKey: patch.tokenEncryptionKey || secrets.tokenEncryptionKey, openJournal, freshEnrollmentAllowed, adapter, recoveryMode,
           verifyMaintenanceSeal: patch.verifyMaintenanceSeal, verifyMaintenanceCompletion: patch.verifyMaintenanceCompletion, catalog: () => model,
+          modelList: async (credential, signal) => {
+            controls.lists = [...(controls.lists || []), credential];
+            return controls.listModels(signal);
+          },
           transport: async request => {
             controls.trace.push('transport'); controls.sent.push({ ...request, headers: { ...request.headers }, body: Buffer.from(request.body) });
             assert.equal(controls.journal.snapshot().requests.find(r => r.requestId === request.requestId).dispatchIntent, true);
             if (controls.provider) return controls.provider(request);
             return { statusCode: 200, providerRequestId: 'fixture-response', body: Buffer.from(JSON.stringify({ answer: 'synthetic answer',
-              usage: { inputTokens: '5', cachedInputTokens: '4', outputTokens: '7', embeddingInputTokens: '0' } })) };
+              usage: { inputTokens: '5', cachedInputTokens: '4', outputTokens: '7', reasoningTokens: '0', embeddingInputTokens: '0' } })) };
           } });
         return gateway;
       } });
@@ -215,13 +218,13 @@ test('real lifecycle/private UDS flows STATUS -> fresh enrollment -> quote -> ap
   assert.equal(enrollment.mainEpoch, status.mainEpoch); assert.match(enrollment.proofSha256, /^[0-9a-f]{64}$/);
   await f.activate(); assert.deepEqual(clone(f.lifecycle.diagnostics()), { aiOff: false, recoveryOnly: false });
   const { input, metadata } = await f.prepare(); const result = ok(await f.execute(metadata));
-  assert.equal(metadata.reservedMicroUsd, '59'); assert.equal(result.actualMicroUsd, '20');
+  assert.equal(metadata.reservedMicroUsd, '30'); assert.equal(result.actualMicroUsd, '12');
   assert.deepEqual(f.controls.sent[0].body, Buffer.from(input.bodyBase64, 'base64'));
   assert.equal(f.controls.sent[0].headers.Authorization, 'Bearer fixture-provider-key');
   assert.equal(f.controls.sent[0].redirects, 0); assert.equal(f.controls.sent[0].retries, 0);
   assert.equal(JSON.parse(Buffer.from(result.bodyBase64, 'base64')).answer, 'synthetic answer');
   assert.equal(f.pg.requests[0].status, 'SETTLED'); assert.equal(f.pg.evidence[0].usageDimensions.units.CACHED_INPUT_TOKENS, '4');
-  assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '20');
+  assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '12');
   assert.equal((await fs.lstat(f.bootstrap.socketPath)).mode & 0o777, 0o600);
   assert.doesNotMatch(JSON.stringify(result), /fixture-provider-key|permitId/);
   denied(await f.execute(metadata)); assert.equal(f.controls.sent.length, 1);
@@ -254,9 +257,9 @@ test('a JSON verified flag cannot become evidence or settle a main-observed requ
   denied(await f.rpc('USAGE_PROOF', { installationId: f.secrets.localIdentity, requestId: metadata.requestId, proofSha256: sha('fake'), verified: true, actualMicroUsd: '0' }));
   assert.equal(ok(await f.rpc('USAGE_PROOF', { installationId: f.secrets.localIdentity, requestId: metadata.requestId, proofSha256: sha('fake') })), null);
   denied(await f.rpc('EXECUTE', { requestId: metadata.requestId, payloadSha256: metadata.payloadSha256, permit: 'caller permit' }));
-  assert.equal(f.controls.sent.length, 0); const result = ok(await f.execute(metadata)); assert.equal(result.actualMicroUsd, '20');
+  assert.equal(f.controls.sent.length, 0); const result = ok(await f.execute(metadata)); assert.equal(result.actualMicroUsd, '12');
   const proof = ok(await f.rpc('USAGE_PROOF', { installationId: f.secrets.localIdentity, requestId: metadata.requestId, proofSha256: result.proofSha256 }));
-  assert.equal(proof.actualMicroUsd, '20'); assert.doesNotMatch(JSON.stringify(proof), /fixture-provider-key|synthetic private prompt|permitId/);
+  assert.equal(proof.actualMicroUsd, '12'); assert.doesNotMatch(JSON.stringify(proof), /fixture-provider-key|synthetic private prompt|permitId/);
 });
 
 for (const bodyBase64 of ['!!!!', 'e30=\n', '', Buffer.alloc(1024 * 1024 + 1, 32).toString('base64')]) test(`bounded canonical base64 body ${sha(bodyBase64).slice(0, 8)} is rejected with no send`, async t => {
@@ -268,7 +271,7 @@ test('unknown usage over the real socket retains full reservation and private er
     body: Buffer.from('{"answer":"synthetic sensitive response","usage":{}}') });
   const { metadata } = await f.prepare(); denied(await f.execute(metadata));
   assert.equal(f.controls.journal.snapshot().requests[0].status, 'UNKNOWN_HELD');
-  assert.equal(f.controls.journal.snapshot().requests[0].reservedMicroUsd, '59'); assert.equal(ok(await f.rpc('STATUS')).aiOff, true);
+  assert.equal(f.controls.journal.snapshot().requests[0].reservedMicroUsd, '30'); assert.equal(ok(await f.rpc('STATUS')).aiOff, true);
   assert.equal(f.pg.evidence.length, 0); assert.equal(f.controls.sent.length, 1);
 });
 
@@ -300,7 +303,7 @@ test('restart renews both epochs/capability, holds crashed PG reservation and in
 test('PG evidence or settlement failure after a response returns a private static error and preserves B', async t => {
   const f = await fixture(t); await f.activate(); const { metadata } = await f.prepare(); f.controls.fail = 'SETTLED';
   denied(await f.execute(metadata)); assert.equal(f.controls.sent.length, 1);
-  assert.equal(f.controls.journal.snapshot().requests[0].status, 'SETTLED'); assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '20');
+  assert.equal(f.controls.journal.snapshot().requests[0].status, 'SETTLED'); assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '12');
   assert.equal(ok(await f.rpc('STATUS')).aiOff, true);
 });
 
@@ -314,13 +317,13 @@ test('lifecycle latch before initialized PG leaves ordinary local app healthy', 
 test('gateway/lifecycle close latches immediately, drains active provider accounting, then closes journal before keyring', async t => {
   const f = await fixture(t); await f.activate(); const entered = deferred(); const release = deferred();
   f.controls.provider = async () => { entered.resolve(); await release.promise; return { statusCode: 200, providerRequestId: 'closing-response',
-    body: Buffer.from('{"usage":{"inputTokens":"5","cachedInputTokens":"0","outputTokens":"7","embeddingInputTokens":"0"}}') }; };
+    body: Buffer.from('{"usage":{"inputTokens":"5","cachedInputTokens":"0","outputTokens":"7","reasoningTokens":"0","embeddingInputTokens":"0"}}') }; };
   const { metadata } = await f.prepare(); const execution = f.execute(metadata); await entered.promise;
   const socketPath = f.bootstrap.socketPath; let closed = false;
   const closing = f.lifecycle.close().then(() => { closed = true; });
   await new Promise(resolve => setImmediate(resolve)); assert.equal(closed, false); assert.equal(f.gateway.diagnostics().aiOff, true);
   assert.throws(() => f.gateway.bootstrap()); release.resolve(); await closing; await execution;
-  assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '22');
+  assert.equal(f.controls.journal.snapshot().requests[0].actualMicroUsd, '12');
   assert.ok(f.controls.trace.indexOf('journal.closed') < f.controls.trace.indexOf('keyring.close'));
   await assert.rejects(fs.lstat(socketPath), { code: 'ENOENT' }); assert.deepEqual(await fs.readdir(f.temporaryRoot), []);
   await f.lifecycle.close();
@@ -436,12 +439,12 @@ test('persisted fresh origin does not override new independent legacy usage afte
 test('private activeRequests stays one through OFF until observed provider accounting finishes', async t => {
   const f = await fixture(t); await f.activate(); const entered = deferred(); const release = deferred();
   f.controls.provider = async () => { entered.resolve(); await release.promise; return { statusCode: 200, providerRequestId: 'pending-response',
-    body: Buffer.from('{"usage":{"inputTokens":"5","cachedInputTokens":"0","outputTokens":"7","embeddingInputTokens":"0"}}') }; };
+    body: Buffer.from('{"usage":{"inputTokens":"5","cachedInputTokens":"0","outputTokens":"7","reasoningTokens":"0","embeddingInputTokens":"0"}}') }; };
   assert.equal(ok(await f.rpc('STATUS')).activeRequests, 0);
   const { metadata } = await f.prepare(); const sending = f.execute(metadata); await entered.promise;
   assert.equal(ok(await f.rpc('STATUS')).activeRequests, 1); ok(await f.rpc('LATCH'));
   const held = ok(await f.rpc('STATUS')); assert.equal(held.activeRequests, 1); assert.equal(held.aiOff, true);
-  release.resolve(); assert.equal(ok(await sending).actualMicroUsd, '22');
+  release.resolve(); assert.equal(ok(await sending).actualMicroUsd, '12');
   const finished = ok(await f.rpc('STATUS')); assert.equal(finished.activeRequests, 0); assert.equal(finished.aiOff, true);
 });
 
@@ -458,7 +461,7 @@ test('main-only maintenance drains execution and denies every remote approval/ad
     assert.equal(await f.rpc('BEGIN_MAINTENANCE', { transactionId: crypto.randomUUID(), kind: 'RESTORE' }), null);
     await assert.rejects(handle.waitForDrain({ timeoutMs: 10 }), { code: 'AI_EGRESS_DRAIN_TIMEOUT' });
     provider.resolve({ statusCode: 200, providerRequestId: 'fixture-maintenance', body: Buffer.from(JSON.stringify({
-      answer: 'synthetic answer', usage: { inputTokens: '5', cachedInputTokens: '0', outputTokens: '7', embeddingInputTokens: '0' } })) });
+      answer: 'synthetic answer', usage: { inputTokens: '5', cachedInputTokens: '0', outputTokens: '7', reasoningTokens: '0', embeddingInputTokens: '0' } })) });
     await execute; await handle.waitForDrain({ timeoutMs: 2000 }); assert.equal(f.controls.sent.length, 1);
   } finally { provider.resolve({ statusCode: 500, body: Buffer.from('synthetic'), providerRequestId: null }); await execute; }
 });
@@ -503,4 +506,51 @@ test('gateway transports only fixed main verification callbacks into maintenance
   await assert.rejects(handle.release(), { code: 'AI_EGRESS_PROJECTION_FAILED' });
   await handle.refreshProjection(); await handle.release();
   assert.deepEqual(called.map(value => value[0]), ['seal', 'completion']); assert.equal(f.controls.sent.length, 0);
+});
+
+const listAnswer = (statusCode, value) => ({ statusCode, providerRequestId: null, body: Buffer.from(JSON.stringify(value)) });
+function listPayload(f, overrides) {
+  const { keyVersion, nonceBase64, encryptedKey } = f.encrypted;
+  return { ownerUserId: '1', keyVersion, nonceBase64, encryptedKey, ...overrides };
+}
+test('MODELS decrypts the passed key in main, works while AI is off and leaves the journal unchanged', async t => {
+  const f = await fixture(t); const before = f.controls.journal.snapshot().sequence;
+  f.controls.listModels = async () => listAnswer(200, { data: [{ id: 'gpt-6-luna', created: 2, shutdown_date: null },
+    { id: 'gpt-4o-mini', created: 1, shutdown_date: '2027-01-14' }, { id: 'whisper-1', created: 3 }] });
+  assert.deepEqual(ok(await f.rpc('MODELS', listPayload(f))), { rejection: null,
+    models: [{ id: 'gpt-6-luna', shutdownDate: null }, { id: 'gpt-4o-mini', shutdownDate: '2027-01-14' }] });
+  assert.equal(f.controls.lists.length, 1); assert.equal(f.controls.sent.length, 0);
+  assert.equal(ok(await f.rpc('STATUS')).aiOff, true); assert.equal(f.controls.journal.snapshot().sequence, before);
+  assert.equal(Object.hasOwn(ok(await f.rpc('STATUS')), 'supportedModels'), false);
+});
+test('MODELS returns only a category for a refused key and nothing for other failures', async t => {
+  const f = await fixture(t);
+  f.controls.listModels = async () => listAnswer(401, { error: { code: 'invalid_api_key', message: 'synthetic private key text' } });
+  assert.deepEqual(ok(await f.rpc('MODELS', listPayload(f))), { models: [], rejection: 'KEY' });
+  for (const answer of [() => listAnswer(200, { data: 'x' }), () => listAnswer(400, {}), () => { throw new Error('synthetic private key text'); }]) {
+    f.controls.listModels = async () => answer(); denied(await f.rpc('MODELS', listPayload(f)));
+  }
+  assert.equal(f.controls.lists.length, 4);
+});
+test('MODELS refuses another owner, a changed ciphertext and extra fields before any request', async t => {
+  const f = await fixture(t); f.controls.listModels = async () => listAnswer(200, { data: [] });
+  for (const overrides of [{ ownerUserId: '2' }, { keyVersion: 2 }, { encryptedKey: Buffer.alloc(40).toString('base64') }, { apiKey: 'synthetic' }]) {
+    denied(await f.rpc('MODELS', listPayload(f, overrides)));
+  }
+  assert.equal(f.controls.lists, undefined);
+});
+test('MODELS is refused in recovery mode on an existing profile', async t => {
+  const patch = {}; const f = await fixture(t, patch); f.controls.listModels = async () => listAnswer(200, { data: [] });
+  assert.deepEqual(ok(await f.rpc('MODELS', listPayload(f))), { models: [], rejection: null });
+  patch.recoveryMode = true; patch.createBackupRuntime = async () => ({ async close() {} }); await f.reopen();
+  denied(await f.rpc('MODELS', listPayload(f))); assert.equal(f.controls.lists.length, 1);
+});
+test('MODELS runs one request at a time and closing the gateway aborts it', async t => {
+  const f = await fixture(t); const entered = Promise.withResolvers();
+  f.controls.listModels = signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('synthetic abort')), { once: true }); entered.resolve();
+  });
+  const first = f.rpc('MODELS', listPayload(f)).catch(() => null); await entered.promise;
+  denied(await f.rpc('MODELS', listPayload(f))); assert.equal(f.controls.lists.length, 1);
+  const started = Date.now(); await f.gateway.close(); await first; assert.ok(Date.now() - started < 5000);
 });

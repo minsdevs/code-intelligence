@@ -10,7 +10,7 @@ const { createWindowsUnixServer } = require('./windows-unix-server.cjs');
 const MAX_FRAME = 2 * 1024 * 1024;
 const MAX_RESPONSE = 4 * 1024 * 1024;
 const MAX_CONNECTIONS = 16;
-const OPERATIONS = new Set(['STATUS', 'QUOTE', 'APPROVE', 'EXECUTE', 'LATCH', 'ACTIVATE',
+const OPERATIONS = new Set(['STATUS', 'MODELS', 'QUOTE', 'APPROVE', 'EXECUTE', 'LATCH', 'ACTIVATE',
   'DISPATCH_PROOF', 'USAGE_PROOF', 'SETTLEMENT_PROOF', 'JOURNAL', 'ENROLLMENT']);
 const CAPABILITY = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

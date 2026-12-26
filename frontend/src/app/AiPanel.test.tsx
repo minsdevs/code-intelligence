@@ -43,8 +43,8 @@ const askResponse = {
 const fetchMock = vi.fn()
 const webBudget: AiBudgetView = {
   available: false, state: 'OFF', policyRevision: '0', activationToken: null,
-  dailyLimitMicroUsd: '0', monthlyLimitMicroUsd: '0', allDatesHeldMicroUsd: '0',
-  dailySettledMicroUsd: '0', monthlySettledMicroUsd: '0', supportedModels: [],
+  dailyTokenLimit: '0', monthlyTokenLimit: '0', heldTokens: '0',
+  dailyUsedTokens: '0', monthlyUsedTokens: '0',
 }
 let aiConfigured = true
 let blockedReason: string | null = null
@@ -59,7 +59,7 @@ function requestPlan(body: AiAskBody, token = 'synthetic-plan-token'): AiRequest
     contextItems: [{ id: 'SOURCE:planned', type: 'SOURCE', label: 'Reviewed src/App.tsx', charCount: 100, masked: true, fileRefs: ['file:src/App.tsx:1'] }],
     fileRefs: ['file:src/App.tsx:1'], systemPrompt: 'Full synthetic system prompt.\nSecond system line.',
     userPrompt: `Full synthetic user prompt.\n${body.question}\nOriginal source with [REDACTED].`,
-    payloadSha256: 'a'.repeat(64), costStatus: 'UNAVAILABLE',
+    payloadSha256: 'a'.repeat(64), tokenStatus: 'UNAVAILABLE',
   }
 }
 
@@ -146,7 +146,7 @@ function selectionPreview(sourceId = 'SOURCE:before', copyablePrompt = 'source c
       { id: sourceId, type: 'SOURCE', label: 'src/App.tsx', charCount: 100, masked: false },
     ],
     fileRefs: ['file:src/App.tsx:1'], totalChars: 110, estimatedInputTokens: 28,
-    estimatedOutputTokens: 8, estimatedCostUsd: 0, provider: 'mock', model: 'mock',
+    estimatedOutputTokens: 8, provider: 'mock', model: 'mock',
     maskedSecrets: 0, localOnly: true, copyablePrompt,
   }
 }
@@ -263,7 +263,7 @@ describe('AiPanel', () => {
     expect(within(plan).getByText('mock-provider')).toBeInTheDocument()
     expect(within(plan).getByText('mock-model')).toBeInTheDocument()
     expect(within(plan).getByText(/마스킹 적용/)).toBeInTheDocument()
-    expect(within(plan).getByText(/비용 계산과 예약 금액은 아직 제공되지 않습니다/)).toBeInTheDocument()
+    expect(within(plan).getByText(/토큰 계산과 예약을 사용할 수 없습니다/)).toBeInTheDocument()
     expect(plan).not.toHaveTextContent('synthetic-plan-1')
     await confirmRequest()
     expect(await screen.findByText('App stores the counter in memory.')).toBeInTheDocument()
@@ -377,7 +377,6 @@ describe('AiPanel', () => {
       totalChars: 10,
       estimatedInputTokens: 3,
       estimatedOutputTokens: 1,
-      estimatedCostUsd: 0,
       provider: '',
       model: '',
       maskedSecrets: 0,
@@ -412,9 +411,8 @@ describe('AiPanel', () => {
       totalChars: 135,
       estimatedInputTokens: 34,
       estimatedOutputTokens: 10,
-      estimatedCostUsd: 0.00001,
       provider: 'openai',
-      model: 'gpt-4o-mini',
+      model: 'mock-model',
       maskedSecrets: 0,
       localOnly: true,
       copyablePrompt: 'QUESTION:\nexplain this code\n\n---BEGIN CONTEXT---\nVIEW: code\n---END CONTEXT---',
@@ -890,21 +888,21 @@ describe('AiPanel local preview scope', () => {
 })
 
 describe('AiPanel strict maximum reservation confirmation', () => {
-  const model = 'gpt-4o-mini-2024-07-18'
+  const model = 'mock-model-a'
   let client: QueryClient
   let budget: AiBudgetView
-  let cost: AiRequestPlanResponse['cost']
-  let costStatus: AiRequestPlanResponse['costStatus']
+  let tokens: AiRequestPlanResponse['tokens']
+  let tokenStatus: AiRequestPlanResponse['tokenStatus']
   let budgetFailure: boolean
 
   beforeEach(() => {
     client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
-    budget = { available: true, state: 'READY', policyRevision: '7', activationToken: null, dailyLimitMicroUsd: '9223372036854775807',
-      monthlyLimitMicroUsd: '9223372036854775807', allDatesHeldMicroUsd: '0', dailySettledMicroUsd: '0',
-      monthlySettledMicroUsd: '0', supportedModels: [model] }
-    cost = { reservedMicroUsd: '9007199254740993', inputTokenUpperBound: '128000', outputTokenMax: '2048',
-      priceVersion: 'synthetic-v1', validUntil: new Date(Date.now() + 60_000).toISOString(), policyRevision: '7' }
-    costStatus = 'AVAILABLE'; budgetFailure = false
+    budget = { available: true, state: 'READY', policyRevision: '7', activationToken: null, dailyTokenLimit: '9223372036854775807',
+      monthlyTokenLimit: '9223372036854775807', heldTokens: '0', dailyUsedTokens: '0',
+      monthlyUsedTokens: '0' }
+    tokens = { reservedTokens: '9007199254740993', inputTokenUpperBound: '9007199254738945', outputTokenMax: '2048',
+      reasoningEffort: 'high', validUntil: new Date(Date.now() + 60_000).toISOString(), policyRevision: '7' }
+    tokenStatus = 'AVAILABLE'; budgetFailure = false
     const fallback = fetchMock.getMockImplementation()!
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = requestUrl(input).pathname
@@ -913,27 +911,28 @@ describe('AiPanel strict maximum reservation confirmation', () => {
       if (path.endsWith('/ai/request-plan')) {
         planCount += 1
         return jsonResponse({ ...requestPlan(JSON.parse(init?.body as string)), provider: 'openai', model,
-          expiresAt: new Date(Date.now() + 300_000).toISOString(), costStatus, cost: costStatus === 'AVAILABLE' ? cost : null })
+          expiresAt: new Date(Date.now() + 300_000).toISOString(), tokenStatus, tokens: tokenStatus === 'AVAILABLE' ? tokens : null })
       }
       return fallback(input, init)
     })
   })
   afterEach(() => { client.clear() })
 
-  async function renderPriced() {
+  async function renderReserved() {
     const router = createMemoryRouter([{ path: '*', element: <AiPanel /> }], { initialEntries: ['/projects/7/code'] })
     render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
     await waitFor(() => expect(client.getQueryState(AI_BUDGET_QUERY_KEY)?.fetchStatus).toBe('idle'))
   }
 
-  it('shows an exact maximum, the whole-context input bound and price terms before one explicit send', async () => {
-    await renderPriced(); await reviewQuestion()
-    expect(screen.getByText('최대 예약액 (USD): $9007199254.740993')).toBeInTheDocument()
-    expect(screen.getByText(/실제 청구액의 추정치가 아닙니다/)).toBeInTheDocument()
-    expect(screen.getByText('128000')).toBeInTheDocument()
-    expect(screen.getByText('2048')).toBeInTheDocument()
-    expect(screen.getByText('synthetic-v1')).toBeInTheDocument()
-    expect(screen.queryByText(/비용 계산과 예약 금액은 아직 제공되지 않습니다/)).not.toBeInTheDocument()
+  it('shows an exact token maximum, its bounds and the reasoning effort before one explicit send', async () => {
+    await renderReserved(); await reviewQuestion()
+    expect(screen.getByText('최대 예약량: 9,007,199,254,740,993 토큰')).toBeInTheDocument()
+    expect(screen.getByText(/실제 사용량의 추정치가 아닙니다/)).toBeInTheDocument()
+    expect(screen.getByText('9,007,199,254,738,945')).toBeInTheDocument()
+    expect(screen.getByText('2,048')).toBeInTheDocument()
+    expect(screen.getByText('추론 강도').nextElementSibling).toHaveTextContent('high')
+    expect(document.body.textContent).not.toMatch(/\$|USD/)
+    expect(screen.queryByText(/토큰 계산과 예약을 사용할 수 없습니다/)).not.toBeInTheDocument()
     expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
     const confirm = screen.getByRole('button', { name: '확인 후 전송' })
     await waitFor(() => expect(confirm).toBeEnabled())
@@ -941,28 +940,72 @@ describe('AiPanel strict maximum reservation confirmation', () => {
     await waitFor(() => expect(endpointCalls('/ai/ask/stream')).toHaveLength(1))
   })
 
+  it('names the model default when no reasoning effort is sent', async () => {
+    tokens = { ...tokens!, reasoningEffort: null }
+    await renderReserved(); await reviewQuestion()
+    expect(screen.getByText('추론 강도').nextElementSibling).toHaveTextContent('모델 기본값')
+  })
+
+  it('previews context without any amount of money', async () => {
+    previewPayload = selectionPreview()
+    await renderReserved()
+    fireEvent.change(await screen.findByLabelText('AI 질문 입력'), { target: { value: 'Synthetic question' } })
+    fireEvent.click(screen.getByTitle('Preview what will be sent'))
+    await screen.findByText('Context Preview')
+    expect(document.body.textContent).not.toMatch(/\$|USD|cost/i)
+  })
+
+  for (const [reason, message] of [
+    ['REASONING_EFFORT', /선택한 추론 강도를 지원하지 않습니다.*다른 추론 강도를 선택/],
+    ['OUTPUT_LIMIT', /최대 출력 토큰을 줄인/], ['INPUT_TOO_LONG', /허용하는 길이를 넘었습니다/],
+    ['MODEL', /다른 모델을 선택/], ['KEY', /API 키를 거부했습니다/], ['RATE_LIMIT', /할당량/],
+    ['OUTPUT_EXHAUSTED', /출력 토큰을 모두 썼습니다/], ['OTHER', /제공자가 요청을 거부했습니다/], ['SYNTHETIC_NEW_REASON', /제공자가 요청을 거부했습니다/],
+  ] as const) {
+    it(`explains a ${reason} refusal, spends the plan and keeps AI on for a new one`, async () => {
+      const fallback = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => requestUrl(input).pathname.endsWith('/ai/ask/stream')
+        ? Promise.resolve(jsonResponse({ detail: 'Synthetic provider detail', code: 'AI_PROVIDER_REJECTED', reason }, 422)) : fallback(input, init))
+      await renderReserved(); await reviewQuestion(); await confirmRequest()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(message)
+      expect(alert).toHaveTextContent('요청 계획을 새로 만드세요')
+      expect(document.body).not.toHaveTextContent('Synthetic provider detail')
+      expect(screen.queryByRole('button', { name: '확인 후 전송' })).not.toBeInTheDocument()
+      expect(endpointCalls('/ai/ask/stream')).toHaveLength(1)
+      expect(planCount).toBe(1)
+      await reviewQuestion('Second synthetic question')
+      expect(planCount).toBe(2)
+      expect(endpointCalls('/ai/ask/stream')).toHaveLength(1)
+    })
+  }
+
   for (const state of ['OFF', 'RECOVERY_REQUIRED'] as const) {
     it(`blocks confirmation when the authoritative budget is ${state} despite cached configured status`, async () => {
-      await renderPriced(); await reviewQuestion()
+      await renderReserved(); await reviewQuestion()
       await act(async () => { client.setQueryData(AI_BUDGET_QUERY_KEY, { ...budget, state }) })
       const confirm = screen.getByRole('button', { name: '확인 후 전송' })
       await waitFor(() => expect(confirm).toBeDisabled()); fireEvent.click(confirm)
       expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
-      expect(screen.getByText(/현재 예산을 확인하지 못했습니다/)).toBeInTheDocument()
+      expect(screen.getByText(/현재 토큰 한도를 확인하지 못했습니다/)).toBeInTheDocument()
     })
   }
 
-  for (const mismatch of ['revision', 'model'] as const) {
-    it(`blocks a mismatched ${mismatch} without sending`, async () => {
-      budget = mismatch === 'revision' ? { ...budget, policyRevision: '8' } : { ...budget, supportedModels: ['synthetic-other-model'] }
-      await renderPriced(); await reviewQuestion()
-      expect(screen.getByRole('button', { name: '확인 후 전송' })).toBeDisabled()
-      expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
-    })
-  }
+  it('blocks a mismatched revision without sending', async () => {
+    budget = { ...budget, policyRevision: '8' }
+    await renderReserved(); await reviewQuestion()
+    expect(screen.getByRole('button', { name: '확인 후 전송' })).toBeDisabled()
+    expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
+  })
 
-  it('does not confirm AVAILABLE costs when the budget read fails', async () => {
-    await renderPriced(); await reviewQuestion()
+  it('drops an approved plan when the selected model changes', async () => {
+    await renderReserved(); await reviewQuestion()
+    await act(async () => { client.setQueryData(['ai-status'], { configured: true, provider: 'openai', model: 'mock-model-b', blockedReason: null }) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: '확인 후 전송' })).not.toBeInTheDocument())
+    expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
+  })
+
+  it('does not confirm an AVAILABLE reservation when the budget read fails', async () => {
+    await renderReserved(); await reviewQuestion()
     budgetFailure = true
     await act(async () => { await client.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }) })
     await waitFor(() => expect(screen.getByRole('button', { name: '확인 후 전송' })).toBeDisabled())
@@ -970,14 +1013,14 @@ describe('AiPanel strict maximum reservation confirmation', () => {
   })
 
   it('does not downgrade an available strict budget to the web UNAVAILABLE path', async () => {
-    costStatus = 'UNAVAILABLE'
-    await renderPriced(); await reviewQuestion()
+    tokenStatus = 'UNAVAILABLE'
+    await renderReserved(); await reviewQuestion()
     expect(screen.getByRole('button', { name: '확인 후 전송' })).toBeDisabled()
     expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
   })
 
   it('does not revive approval when a policy revision changes and changes back', async () => {
-    await renderPriced(); await reviewQuestion()
+    await renderReserved(); await reviewQuestion()
     const confirm = screen.getByRole('button', { name: '확인 후 전송' })
     expect(confirm).toBeEnabled()
     await act(async () => { client.setQueryData(AI_BUDGET_QUERY_KEY, { ...budget, policyRevision: '8' }) })
@@ -988,7 +1031,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
   })
 
   it('checks the live cache when OFF arrives in the same tick as confirmation', async () => {
-    await renderPriced(); await reviewQuestion()
+    await renderReserved(); await reviewQuestion()
     const confirm = screen.getByRole('button', { name: '확인 후 전송' })
     act(() => {
       client.setQueryData(AI_BUDGET_QUERY_KEY, { ...budget, state: 'OFF' })
@@ -997,8 +1040,8 @@ describe('AiPanel strict maximum reservation confirmation', () => {
     expect(endpointCalls('/ai/ask/stream')).toHaveLength(0)
   })
 
-  it('checks the earlier price expiry at confirmation even when the request token is still valid', async () => {
-    await renderPriced(); await reviewQuestion()
+  it('checks the earlier reservation expiry at confirmation even when the request token is still valid', async () => {
+    await renderReserved(); await reviewQuestion()
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000)
     fireEvent.click(screen.getByRole('button', { name: '확인 후 전송' }))
     expect(await screen.findByText(/요청 계획이 만료되었습니다/)).toBeInTheDocument()
@@ -1012,7 +1055,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
       previewPayload = selectionPreview()
       const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve())
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-      await renderPriced()
+      await renderReserved()
       const input = await screen.findByLabelText('AI 질문 입력')
       fireEvent.change(input, { target: { value: 'Synthetic local question' } })
       const prepare = screen.getByRole('button', { name: '요청 확인' })
@@ -1029,7 +1072,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
 
   it('M1 blocks preparation and links Settings when a configured desktop budget cannot be read', async () => {
     budgetFailure = true
-    await renderPriced()
+    await renderReserved()
     fireEvent.change(await screen.findByLabelText('AI 질문 입력'), { target: { value: 'Synthetic question' } })
     expect(screen.getByRole('button', { name: '요청 확인' })).toBeDisabled()
     expect(screen.getByRole('link', { name: '설정 열기' })).toHaveAttribute('href', '/settings')
@@ -1041,7 +1084,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
     const fallback = fetchMock.getMockImplementation()!
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => requestUrl(input).pathname === '/api/ai/budget'
       ? pending.promise : fallback(input, init))
-    const rendering = renderPriced()
+    const rendering = renderReserved()
     fireEvent.change(await screen.findByLabelText('AI 질문 입력'), { target: { value: 'Synthetic question' } })
     const prepare = screen.getByRole('button', { name: '요청 확인' })
     expect(prepare).toBeDisabled(); fireEvent.submit(prepare.closest('form')!)
@@ -1064,7 +1107,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
       if (path.endsWith('/ai/ask/stream')) return pendingStream.promise
       return fallback(input, init)
     })
-    await renderPriced(); await reviewQuestion()
+    await renderReserved(); await reviewQuestion()
     client.setQueryData(['ai-settings'], { state: 'ENABLED', keySet: true })
     await confirmRequest()
     await waitFor(() => expect(endpointCalls('/ai/ask/stream')).toHaveLength(1))
@@ -1078,9 +1121,9 @@ describe('AiPanel strict maximum reservation confirmation', () => {
     expect(localPreview).toBeEnabled()
     fireEvent.click(localPreview)
     await screen.findByText('Context Preview')
-    budget = { ...budget, state: 'OFF', allDatesHeldMicroUsd: '20429' }
+    budget = { ...budget, state: 'OFF', heldTokens: '20429' }
     await act(async () => { pendingBudget.resolve(jsonResponse(budget)) })
-    await waitFor(() => expect(client.getQueryData(AI_BUDGET_QUERY_KEY)).toMatchObject({ state: 'OFF', allDatesHeldMicroUsd: '20429' }))
+    await waitFor(() => expect(client.getQueryData(AI_BUDGET_QUERY_KEY)).toMatchObject({ state: 'OFF', heldTokens: '20429' }))
     expect(endpointCalls('/api/ai/status').length).toBeGreaterThan(1)
     expect(client.getQueryState(['ai-settings'])?.isInvalidated).toBe(true)
     expect(screen.getByRole('button', { name: '요청 확인' })).toBeDisabled()
@@ -1092,12 +1135,12 @@ describe('AiPanel strict maximum reservation confirmation', () => {
   it('M2 refreshes settled balances after ask success without additional execution', async () => {
     const fallback = fetchMock.getMockImplementation()!
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      if (requestUrl(input).pathname.endsWith('/ai/ask/stream')) budget = { ...budget, dailySettledMicroUsd: '20429' }
+      if (requestUrl(input).pathname.endsWith('/ai/ask/stream')) budget = { ...budget, dailyUsedTokens: '20429' }
       return fallback(input, init)
     })
-    await renderPriced(); await reviewQuestion(); await confirmRequest()
+    await renderReserved(); await reviewQuestion(); await confirmRequest()
     await screen.findByText(askResponse.explanation)
-    await waitFor(() => expect(client.getQueryData(AI_BUDGET_QUERY_KEY)).toMatchObject({ dailySettledMicroUsd: '20429' }))
+    await waitFor(() => expect(client.getQueryData(AI_BUDGET_QUERY_KEY)).toMatchObject({ dailyUsedTokens: '20429' }))
     expect(endpointCalls('/api/ai/status').length).toBeGreaterThan(1)
     expect(planCount).toBe(1)
     expect(endpointCalls('/ai/ask/stream')).toHaveLength(1)
@@ -1112,7 +1155,7 @@ describe('AiPanel strict maximum reservation confirmation', () => {
       }
       return fallback(input, init)
     })
-    await renderPriced()
+    await renderReserved()
     fireEvent.change(await screen.findByLabelText('AI 질문 입력'), { target: { value: 'Synthetic question' } })
     const prepare = screen.getByRole('button', { name: '요청 확인' })
     await waitFor(() => expect(prepare).toBeEnabled())

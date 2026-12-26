@@ -165,10 +165,39 @@ class AiCostLedgerIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"daily", "monthly"})
-    void oneMicroUsdAboveEitherLimitIsRejectedWithoutWriting(String limit) {
+    void oneTokenAboveEitherLimitIsRejectedWithoutWriting(String limit) {
         active(limit.equals("daily") ? 100 : 1000, limit.equals("monthly") ? 100 : 1000);
         rejected(() -> ledger.reserve(reservation(101)), "BUDGET_EXCEEDED");
         assertThat(ledger.readObligations(installation)).isEmpty();
+    }
+
+    @Test
+    void amountsRecordedInAnotherUnitAreKeptButNeverAddedToTokenTotals() {
+        active(100, 100);
+        var held = ledger.reserve(withUnit(reservation(100), "openai-gpt4omini-standard-2026-10-02"));
+        ledger.holdUnknown(installation, held.requestId());
+        assertThat(ledger.reserve(reservation(100)).reservedMicroUsd()).isEqualTo(100);
+        rejected(() -> ledger.reserve(reservation(1)), "BUDGET_EXCEEDED");
+        var kept = ledger.readRequest(installation, held.requestId()).orElseThrow();
+        assertThat(kept.countsTokens()).isFalse();
+        assertThat(kept.liability()).isEqualTo(BigInteger.valueOf(100));
+    }
+
+    private static AiCostLedger.Reservation withUnit(AiCostLedger.Reservation r, String unit) {
+        return new AiCostLedger.Reservation(
+                r.requestId(),
+                r.installationId(),
+                r.ownerUserId(),
+                r.projectId(),
+                r.snapshotId(),
+                r.approvalId(),
+                r.planSha256(),
+                r.payloadSha256(),
+                r.wireBodySha256(),
+                r.dispatchBinding(),
+                r.budgetDay(),
+                unit,
+                r.reservedMicroUsd());
     }
 
     @Test
@@ -271,7 +300,7 @@ class AiCostLedgerIntegrationTest {
                 HASH,
                 request.dispatchBinding(),
                 request.budgetDay(),
-                "fixture-1",
+                AiCostLedger.TOKEN_UNIT,
                 10);
         rejected(() -> ledger.reserve(altered), "DUPLICATE_REQUEST");
         assertThat(ledger.readRequest(installation, request.requestId())
@@ -427,7 +456,7 @@ class AiCostLedgerIntegrationTest {
                         field.equals("installation") ? "other-installation" : installation,
                         row.requestId(),
                         field.equals("payload") ? OTHER_HASH : HASH,
-                        field.equals("price") ? "other-price" : "fixture-1",
+                        field.equals("price") ? "other-price" : AiCostLedger.TOKEN_UNIT,
                         HASH,
                         field.equals("epoch") ? UUID.randomUUID().toString() : main.epoch,
                         proof.receiptType(),
@@ -512,7 +541,7 @@ class AiCostLedgerIntegrationTest {
                         installation,
                         row.requestId(),
                         HASH,
-                        "fixture-1",
+                        AiCostLedger.TOKEN_UNIT,
                         HASH,
                         main.epoch,
                         AiCostLedger.ReceiptType.PROVEN_NOT_SENT,
@@ -526,7 +555,7 @@ class AiCostLedgerIntegrationTest {
                         installation,
                         row.requestId(),
                         HASH,
-                        "fixture-1",
+                        AiCostLedger.TOKEN_UNIT,
                         HASH,
                         main.epoch,
                         AiCostLedger.ReceiptType.PROVEN_NOT_SENT,
@@ -685,7 +714,7 @@ class AiCostLedgerIntegrationTest {
                 HASH,
                 basic.dispatchBinding(),
                 basic.budgetDay(),
-                "fixture-1",
+                AiCostLedger.TOKEN_UNIT,
                 100));
         sql.update("delete from users where id=?", user);
         assertThat(ledger.readRequest(installation, row.requestId())
@@ -699,7 +728,16 @@ class AiCostLedgerIntegrationTest {
         active(100, 100);
         UUID id = UUID.randomUUID();
         main.put(new AiCostLedger.JournalObligation(
-                id, HASH, date(), "fixture-1", 50, AiCostLedger.Status.UNKNOWN_HELD, null, null, 50, false));
+                id,
+                HASH,
+                date(),
+                AiCostLedger.TOKEN_UNIT,
+                50,
+                AiCostLedger.Status.UNKNOWN_HELD,
+                null,
+                null,
+                50,
+                false));
         var projection = ledger.reconcile(installation);
         var row = projection.requests().getFirst();
         assertThat(row.ownerUserId()).isNull();
@@ -783,7 +821,7 @@ class AiCostLedgerIntegrationTest {
                 row.requestId(),
                 HASH,
                 date(),
-                "fixture-1",
+                AiCostLedger.TOKEN_UNIT,
                 100,
                 AiCostLedger.Status.UNKNOWN_HELD,
                 null,
@@ -831,7 +869,7 @@ class AiCostLedgerIntegrationTest {
         active(100, 100);
         UUID id = UUID.randomUUID();
         var row = new AiCostLedger.JournalObligation(
-                id, HASH, date(), "fixture-1", 50, AiCostLedger.Status.UNKNOWN_HELD, null, null, 50, false);
+                id, HASH, date(), AiCostLedger.TOKEN_UNIT, 50, AiCostLedger.Status.UNKNOWN_HELD, null, null, 50, false);
         main.overrideRows = List.of(row, row);
         main.bump();
         rejected(() -> ledger.reconcile(installation), "INVALID_JOURNAL");
@@ -849,12 +887,21 @@ class AiCostLedgerIntegrationTest {
         UUID first = UUID.randomUUID();
         main.overrideRows = List.of(
                 new AiCostLedger.JournalObligation(
-                        first, HASH, date(), "fixture-1", 10, AiCostLedger.Status.UNKNOWN_HELD, null, null, 10, false),
+                        first,
+                        HASH,
+                        date(),
+                        AiCostLedger.TOKEN_UNIT,
+                        10,
+                        AiCostLedger.Status.UNKNOWN_HELD,
+                        null,
+                        null,
+                        10,
+                        false),
                 new AiCostLedger.JournalObligation(
                         foreign.requestId(),
                         HASH,
                         date(),
-                        "fixture-1",
+                        AiCostLedger.TOKEN_UNIT,
                         10,
                         AiCostLedger.Status.UNKNOWN_HELD,
                         null,
@@ -937,7 +984,7 @@ class AiCostLedgerIntegrationTest {
                 HASH,
                 binding,
                 date(),
-                "fixture-1",
+                AiCostLedger.TOKEN_UNIT,
                 amount);
     }
 

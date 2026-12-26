@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { createBackupExportPolicy, createBackupRestorePolicy, REVIEWED_SCHEMA, REVIEWED_V26_SCHEMA } = require('./backup-export-policy.cjs');
+const { createBackupExportPolicy, createBackupRestorePolicy, REVIEWED_SCHEMA, REVIEWED_V26_SCHEMA, TABLE_ADDED_IN } = require('./backup-export-policy.cjs');
 const { validateBackupSummary } = require('./backup-postgres.cjs');
 const { sourceSelectionSha256 } = require('./backup-source-selection.cjs');
 const POLICY = createBackupExportPolicy(REVIEWED_SCHEMA);
@@ -153,11 +153,11 @@ function stateMachine(installationId, runningBuild, allowLegacy = false) {
       } else if (record.kind === 'DATABASE') {
         if (summary) fail('ORDER'); exact(record, ['kind', 'summary']); const s = record.summary;
         try { validateBackupSummary(s, { allowLegacy }); } catch { fail('SUMMARY'); }
-        // V27 and V29 rows share one shape; only the exact V26 inventory carries V26 file rows.
+        // V27 and later rows share one shape; only the exact V26 inventory carries V26 file rows.
         const v26 = s.schema.migrations.length === 26;
         if (v26Files !== undefined && v26Files !== v26) fail('SUMMARY');
         if (v26 && counts.snapshot_inventory_measurements !== 0) fail('SUMMARY');
-        if (s.schema.migrations.length < 30 && counts.file_capability_outcomes !== 0) fail('SUMMARY');
+        for (const [name, version] of Object.entries(TABLE_ADDED_IN)) if (s.schema.migrations.length < version && counts[name] !== 0) fail('SUMMARY');
         if (s.rowCount !== String(rows)) fail('SUMMARY');
         for (const { name } of s.schema.tables) if (s.tableCounts?.[name] !== String(counts[name])
             || s.tableSha256?.[name] !== hashes[name].digest('hex')) fail('SUMMARY');

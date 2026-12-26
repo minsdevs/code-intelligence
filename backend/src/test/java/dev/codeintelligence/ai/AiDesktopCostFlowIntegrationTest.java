@@ -90,8 +90,9 @@ class AiDesktopCostFlowIntegrationTest {
     private static final String TOKEN_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     private static final String SOURCE = "src/App.java";
     private static final String SOURCE_TEXT = "class App { String value = \"approved-desktop-source\"; }\n";
-    private static final long RESERVATION = 22_472; // ceil((128000 * .15 + 2048 * .60) * 1.1) micro-USD.
-    private static final long ACTUAL = 42; // 60 uncached + 40 cached input, 50 output, fixed catalog.
+    private static final String MODEL = "synthetic-chat-model"; // Any id from the provider's list works.
+    private static final int MAX_OUTPUT_TOKENS = 2048;
+    private static final long ACTUAL = 150; // prompt_tokens 100 + completion_tokens 50.
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -127,7 +128,6 @@ class AiDesktopCostFlowIntegrationTest {
         sendsBefore = runtime.events().size();
         Map<String, Object> initial = success(request("GET", "/api/ai/budget", null));
         assertThat(initial).containsEntry("available", true);
-        assertThat(initial.get("supportedModels")).isEqualTo(List.of(AiDesktopGateway.MODEL));
         userId = jdbc.queryForObject(
                 "select id from users where identity_type='LOCAL' and local_key=?", Long.class, INSTALLATION);
         assertThat(jdbc.queryForObject(
@@ -136,10 +136,7 @@ class AiDesktopCostFlowIntegrationTest {
                         INSTALLATION))
                 .isFalse();
 
-        Map<String, Object> settings = success(request(
-                "PUT",
-                "/api/ai/settings",
-                Map.of("provider", "openai", "model", AiDesktopGateway.MODEL, "apiKey", SYNTHETIC_KEY)));
+        Map<String, Object> settings = success(request("PUT", "/api/ai/settings", settingsBody()));
         assertThat(settings).containsEntry("state", "ENABLED").containsEntry("keySet", true);
         assertThat(json.writeValueAsString(settings)).doesNotContain(SYNTHETIC_KEY);
         Map<String, Object> configured = configure(initial.get("policyRevision"), "10000000", "10000000");
@@ -165,21 +162,26 @@ class AiDesktopCostFlowIntegrationTest {
     @Test
     void prepareAndSendUseExactlyTheApprovedPayloadAndSettleBeforeAnyAnswerRow() throws Exception {
         Map<String, Object> plan = prepare();
-        Map<String, Object> cost = object(plan.get("cost"));
+        Map<String, Object> tokens = object(plan.get("tokens"));
         assertThat(plan)
                 .containsEntry("provider", "openai")
-                .containsEntry("model", AiDesktopGateway.MODEL)
-                .containsEntry("costStatus", "AVAILABLE")
+                .containsEntry("model", MODEL)
+                .containsEntry("tokenStatus", "AVAILABLE")
                 .containsEntry("intent", "EXPLAIN");
         assertThat(plan.get("requestPlanToken")).asString().matches("[0-9a-f]{64}");
         assertThat(plan.get("payloadSha256")).asString().matches("[0-9a-f]{64}");
-        assertThat(cost)
-                .containsEntry("reservedMicroUsd", Long.toString(RESERVATION))
-                .containsEntry("inputTokenUpperBound", "128000")
-                .containsEntry("outputTokenMax", "2048")
-                .containsEntry("priceVersion", "openai-gpt4omini-standard-2026-12-26")
+        assertThat(tokens)
+                .containsOnlyKeys(
+                        "reservedTokens",
+                        "inputTokenUpperBound",
+                        "outputTokenMax",
+                        "reasoningEffort",
+                        "validUntil",
+                        "policyRevision")
+                .containsEntry("outputTokenMax", Integer.toString(MAX_OUTPUT_TOKENS))
+                .containsEntry("reasoningEffort", "low")
                 .containsEntry("policyRevision", readyBudget.get("policyRevision"));
-        assertThat(Instant.parse((String) cost.get("validUntil"))).isAfter(Instant.now());
+        assertThat(Instant.parse((String) tokens.get("validUntil"))).isAfter(Instant.now());
         assertThat(plan.get("userPrompt")).asString().contains("approved-desktop-source", "SOURCE:");
         assertThat(json.writeValueAsString(plan)).doesNotContain(SYNTHETIC_KEY, LAUNCH_TOKEN, TOKEN_KEY);
         assertThat(runtime.events()).hasSize(sendsBefore);
@@ -210,14 +212,16 @@ class AiDesktopCostFlowIntegrationTest {
                         "model",
                         "messages",
                         "max_completion_tokens",
+                        "reasoning_effort",
                         "response_format",
                         "stream",
                         "n",
                         "store",
                         "service_tier");
         assertThat(payload)
-                .containsEntry("model", AiDesktopGateway.MODEL)
-                .containsEntry("max_completion_tokens", 2048)
+                .containsEntry("model", MODEL)
+                .containsEntry("max_completion_tokens", MAX_OUTPUT_TOKENS)
+                .containsEntry("reasoning_effort", "low")
                 .containsEntry("response_format", Map.of("type", "json_object"))
                 .containsEntry("stream", false)
                 .containsEntry("n", 1)
@@ -228,11 +232,15 @@ class AiDesktopCostFlowIntegrationTest {
                         List.of(
                                 Map.of("role", "system", "content", plan.get("systemPrompt")),
                                 Map.of("role", "user", "content", plan.get("userPrompt"))));
+        // One token per request byte plus the framing allowance can never undercount the prompt.
+        assertThat(tokens)
+                .containsEntry("inputTokenUpperBound", Integer.toString(wire.length + 1024))
+                .containsEntry("reservedTokens", Integer.toString(wire.length + 1024 + MAX_OUTPUT_TOKENS));
         Map<String, Object> row = requestRow(plan);
         assertThat(row)
                 .containsEntry("plan_sha256", plan.get("payloadSha256"))
                 .containsEntry("wire_body_sha256", sha(wire))
-                .containsEntry("reserved_micro_usd", RESERVATION);
+                .containsEntry("reserved_micro_usd", reserved(plan));
         assertThat(event.get("wireSha256")).isEqualTo(sha(wire));
         assertSettled(plan);
         assertThat(messageCount()).isEqualTo(2);
@@ -243,9 +251,9 @@ class AiDesktopCostFlowIntegrationTest {
                         fixture.projectId()))
                 .isEqualTo(1);
         Map<String, Object> after = success(request("GET", "/api/ai/budget", null));
-        assertThat(Long.parseLong((String) after.get("dailySettledMicroUsd")))
-                .isEqualTo(Long.parseLong((String) readyBudget.get("dailySettledMicroUsd")) + ACTUAL);
-        assertThat(after.get("allDatesHeldMicroUsd")).isEqualTo(readyBudget.get("allDatesHeldMicroUsd"));
+        assertThat(Long.parseLong((String) after.get("dailyUsedTokens")))
+                .isEqualTo(Long.parseLong((String) readyBudget.get("dailyUsedTokens")) + ACTUAL);
+        assertThat(after.get("heldTokens")).isEqualTo(readyBudget.get("heldTokens"));
         assertThat(summaryCount()).isZero();
         assertThat(legacyUsageCount()).isZero();
         error(ask(plan), 409, "AI_REQUEST_PLAN_REQUIRED");
@@ -296,8 +304,10 @@ class AiDesktopCostFlowIntegrationTest {
                 assertThat(requestRow(firstPlan)).containsEntry("status", "DISPATCHED");
                 assertThat(requestRow(secondPlan)).containsEntry("status", "DISPATCHED");
                 Map<String, Object> pending = success(request("GET", "/api/ai/budget", null));
-                assertThat(Long.parseLong((String) pending.get("allDatesHeldMicroUsd")))
-                        .isEqualTo(Long.parseLong((String) readyBudget.get("allDatesHeldMicroUsd")) + 2 * RESERVATION);
+                assertThat(Long.parseLong((String) pending.get("heldTokens")))
+                        .isEqualTo(Long.parseLong((String) readyBudget.get("heldTokens"))
+                                + reserved(firstPlan)
+                                + reserved(secondPlan));
                 error(ask(rejectedPlan), 409, "AI_COST_BUSY");
                 assertThat(requestCount(rejectedPlan)).isZero();
                 assertThat(messageCount()).isZero();
@@ -330,8 +340,8 @@ class AiDesktopCostFlowIntegrationTest {
     void dailyBudgetIncludesTheFixedConservativeReservationBeforeSending() throws Exception {
         // A high enough activation limit is required for earlier durable liabilities. Lower the
         // current daily allowance to exactly those liabilities, leaving no room for a new request.
-        long existing = Long.parseLong((String) readyBudget.get("allDatesHeldMicroUsd"))
-                + Long.parseLong((String) readyBudget.get("dailySettledMicroUsd"));
+        long existing = Long.parseLong((String) readyBudget.get("heldTokens"))
+                + Long.parseLong((String) readyBudget.get("dailyUsedTokens"));
         long limit = Math.max(1, existing);
         Map<String, Object> configured = configure(readyBudget.get("policyRevision"), Long.toString(limit), "10000000");
         activate(configured);
@@ -377,14 +387,14 @@ class AiDesktopCostFlowIntegrationTest {
         assertThat(failed.body()).doesNotContain(SYNTHETIC_KEY, LAUNCH_TOKEN, TOKEN_KEY, "Synthetic provider failure");
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION)
+                .containsEntry("reserved_micro_usd", reserved(plan))
                 .containsEntry("actual_micro_usd", null)
                 .containsEntry("proof_sha256", null);
         assertThat(evidenceCount(plan)).isZero();
         assertThat(messageCount()).isZero();
         Map<String, Object> budget = success(request("GET", "/api/ai/budget", null));
-        assertThat(Long.parseLong((String) budget.get("allDatesHeldMicroUsd")))
-                .isEqualTo(Long.parseLong((String) readyBudget.get("allDatesHeldMicroUsd")) + RESERVATION);
+        assertThat(Long.parseLong((String) budget.get("heldTokens")))
+                .isEqualTo(Long.parseLong((String) readyBudget.get("heldTokens")) + reserved(plan));
         assertThat(main.exchange("STATUS", Map.of()).get("aiOff").asBoolean()).isTrue();
         runtime.control("success", true);
         error(ask(plan), 409, "AI_REQUEST_PLAN_REQUIRED");
@@ -421,9 +431,9 @@ class AiDesktopCostFlowIntegrationTest {
                                 Map.of(
                                         "expectedRevision",
                                         readyBudget.get("policyRevision"),
-                                        "dailyLimitMicroUsd",
+                                        "dailyTokenLimit",
                                         "10000000",
-                                        "monthlyLimitMicroUsd",
+                                        "monthlyTokenLimit",
                                         "10000000"),
                                 true,
                                 false,
@@ -438,6 +448,24 @@ class AiDesktopCostFlowIntegrationTest {
         assertThat(json.writeValueAsString(preview)).doesNotContain(SYNTHETIC_KEY, LAUNCH_TOKEN, TOKEN_KEY);
         assertThat(runtime.events()).hasSize(sendsBefore);
         assertNoAiWrites();
+    }
+
+    @Test
+    void aChangedOutputLimitInvalidatesAnEarlierApproval() throws Exception {
+        Map<String, Object> plan = prepare();
+        Map<String, Object> changed = new LinkedHashMap<>(settingsBody());
+        changed.put("maxOutputTokens", 4096);
+        changed.put("reasoningEffort", null);
+        Map<String, Object> saved = success(request("PUT", "/api/ai/settings", changed));
+        assertThat(saved).containsEntry("maxOutputTokens", 4096).containsEntry("reasoningEffort", null);
+        assertThat(ask(plan).status()).isGreaterThanOrEqualTo(400);
+        assertThat(runtime.events()).hasSize(sendsBefore);
+        assertNoAiWrites();
+        activate(success(request("GET", "/api/ai/budget", null)));
+        Map<String, Object> fresh = prepare();
+        assertThat(object(fresh.get("tokens")))
+                .containsEntry("outputTokenMax", "4096")
+                .containsEntry("reasoningEffort", null);
     }
 
     @Test
@@ -463,10 +491,7 @@ class AiDesktopCostFlowIntegrationTest {
     void offThenSavingTheSameCredentialCannotReuseAnOlderBudgetConfirmation() throws Exception {
         Map<String, Object> old = configure(readyBudget.get("policyRevision"), "10000000", "10000000");
         success(request("DELETE", "/api/ai/settings", null));
-        success(request(
-                "PUT",
-                "/api/ai/settings",
-                Map.of("provider", "openai", "model", AiDesktopGateway.MODEL, "apiKey", SYNTHETIC_KEY)));
+        success(request("PUT", "/api/ai/settings", settingsBody()));
         error(request("POST", "/api/ai/budget/activate", activationBody(old)), 409, "AI_REQUEST_PLAN_REQUIRED");
         assertThat(main.exchange("STATUS", Map.of()).get("aiOff").asBoolean()).isTrue();
         Map<String, Object> fresh = success(request("GET", "/api/ai/budget", null));
@@ -479,12 +504,30 @@ class AiDesktopCostFlowIntegrationTest {
         return success(request(
                 "PUT",
                 "/api/ai/budget",
-                Map.of("expectedRevision", revision, "dailyLimitMicroUsd", daily, "monthlyLimitMicroUsd", monthly)));
+                Map.of("expectedRevision", revision, "dailyTokenLimit", daily, "monthlyTokenLimit", monthly)));
     }
 
     private Map<String, Object> activate(Map<String, Object> budget) throws Exception {
         assertThat(budget.get("activationToken")).asString().matches("[0-9a-f]{64}");
         return success(request("POST", "/api/ai/budget/activate", activationBody(budget)));
+    }
+
+    private Map<String, Object> settingsBody() {
+        return Map.of(
+                "provider",
+                "openai",
+                "model",
+                MODEL,
+                "reasoningEffort",
+                "low",
+                "maxOutputTokens",
+                MAX_OUTPUT_TOKENS,
+                "apiKey",
+                SYNTHETIC_KEY);
+    }
+
+    private long reserved(Map<String, Object> plan) {
+        return Long.parseLong((String) object(plan.get("tokens")).get("reservedTokens"));
     }
 
     private Map<String, Object> activationBody(Map<String, Object> budget) {
@@ -601,7 +644,7 @@ class AiDesktopCostFlowIntegrationTest {
         assertThat(requestRow(plan))
                 .containsEntry("status", "SETTLED")
                 .containsEntry("actual_micro_usd", ACTUAL)
-                .containsEntry("reserved_micro_usd", RESERVATION)
+                .containsEntry("reserved_micro_usd", reserved(plan))
                 .containsEntry("conflict", false);
         assertThat(requestRow(plan).get("proof_sha256")).asString().matches("[0-9a-f]{64}");
         assertThat(evidenceCount(plan)).isEqualTo(1);
@@ -649,8 +692,8 @@ class AiDesktopCostFlowIntegrationTest {
                   if exists(select 1 from ai_conversations where id=new.conversation_id and project_id=%d) then
                     if not exists(select 1 from ai_request_ledger r join ai_usage_evidence e
                         on e.request_id=r.request_id and e.proof_sha256=r.proof_sha256
-                        where r.request_id='%s'::uuid and r.status='SETTLED' and r.actual_micro_usd=42
-                          and e.actual_micro_usd=42) then
+                        where r.request_id='%s'::uuid and r.status='SETTLED' and r.actual_micro_usd=150
+                          and e.actual_micro_usd=150) then
                       raise exception 'Synthetic answer preceded durable accounting';
                     end if;
                     if %s and new.role='ASSISTANT' then raise exception 'Synthetic answer persistence failure'; end if;

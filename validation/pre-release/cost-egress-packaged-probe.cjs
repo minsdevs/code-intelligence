@@ -27,7 +27,7 @@ const execute = promisify(execFile);
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const hash = file => sha(fs.readFileSync(file));
 const SYNTHETIC_KEY = 'sk-publicSyntheticPackagedProbeKey0123456789';
-const MODEL = 'gpt-4o-mini-2024-07-18';
+const MODEL = 'synthetic-packaged-model';
 const PACKAGED_MODULES = ['ai-desktop-gateway.cjs', 'ai-egress-bridge.cjs', 'ai-egress-postgres.cjs', 'ai-egress.cjs',
   'ai-https-transport.cjs', 'ai-model-contracts.cjs', 'main.cjs', 'preload.cjs', 'safety-journal.cjs', 'safety-lifecycle.cjs'];
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|\[?::1\]?|localhost|\*)$/;
@@ -139,8 +139,8 @@ async function main(argv = process.argv.slice(2)) {
     const view = response => ({ status: response.status, code: response.json?.code ?? null,
       containsKey: response.text.includes(SYNTHETIC_KEY) });
     const budget0 = await api('/api/ai/budget');
-    const pick = b => b.json && ({ state: b.json.state, daily: b.json.dailyLimitMicroUsd, monthly: b.json.monthlyLimitMicroUsd,
-      held: b.json.allDatesHeldMicroUsd, activationToken: b.json.activationToken === null ? null : 'PRESENT' });
+    const pick = b => b.json && ({ state: b.json.state, daily: b.json.dailyTokenLimit, monthly: b.json.monthlyTokenLimit,
+      held: b.json.heldTokens, activationToken: b.json.activationToken === null ? null : 'PRESENT' });
     check('first-run-budget', { status: budget0.status, ...pick(budget0) });
     const aiStatus = await api('/api/ai/status');
     check('first-run-ai-status', { status: aiStatus.status, body: aiStatus.json });
@@ -150,7 +150,7 @@ async function main(argv = process.argv.slice(2)) {
     check('first-run-activate-fabricated', view(await api('/api/ai/budget/activate', 'POST', { expectedRevision: budget0.json.policyRevision, activationToken: 'a'.repeat(64) })));
     check('first-run-ask-unknown-project', view(await api('/api/projects/999999/ai/ask', 'POST', { question: 'q' })));
     await sample('after-first-run-probes');
-    const saved = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: MODEL, apiKey: SYNTHETIC_KEY });
+    const saved = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: MODEL, reasoningEffort: null, maxOutputTokens: 4096, apiKey: SYNTHETIC_KEY });
     check('save-synthetic-key', { ...view(saved), state: saved.json?.state ?? null, keySet: saved.json?.keySet ?? null });
     await sample('after-key-save');
     const budgetKey = await api('/api/ai/budget');
@@ -162,8 +162,8 @@ async function main(argv = process.argv.slice(2)) {
     await sample('after-key-clear');
     const failures = [];
     if (report.socketSamples.some(s => s.remote.length)) failures.push('NON_LOOPBACK_SOCKET');
-    if (!(budget0.json.dailyLimitMicroUsd === '0' && budget0.json.activationToken === null)) failures.push('FIRST_RUN_BUDGET_NOT_ZERO');
-    if (!(budgetKey.json.dailyLimitMicroUsd === '0' && budgetKey.json.activationToken === null && budgetKey.json.allDatesHeldMicroUsd === '0')) failures.push('KEY_SAVED_BUDGET_NOT_ZERO');
+    if (!(budget0.json.dailyTokenLimit === '0' && budget0.json.activationToken === null)) failures.push('FIRST_RUN_BUDGET_NOT_ZERO');
+    if (!(budgetKey.json.dailyTokenLimit === '0' && budgetKey.json.activationToken === null && budgetKey.json.heldTokens === '0')) failures.push('KEY_SAVED_BUDGET_NOT_ZERO');
     if (saved.status !== 200 || saved.text.includes(SYNTHETIC_KEY)) failures.push('KEY_SAVE_UNEXPECTED');
     if (report.checks.find(c => c.name === 'key-saved-runtime-status').aiOff !== true) failures.push('AI_ACTIVATED');
     for (const name of ['first-run-activate-fabricated', 'key-saved-activate-fabricated'])

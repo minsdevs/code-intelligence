@@ -15,12 +15,14 @@ export function desktopApiHeaders(headers = new Headers()): Headers {
 export class ApiError extends Error {
   readonly status: number
   readonly code?: string
+  readonly reason?: string
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, reason?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.reason = reason
   }
 }
 
@@ -59,17 +61,18 @@ export async function primeCsrf(): Promise<void> {
   if (!response.ok) throw await responseError(response)
 }
 
-async function readApiProblem(response: Response): Promise<{ message: string; code?: string }> {
+async function readApiProblem(response: Response): Promise<{ message: string; code?: string; reason?: string }> {
   try {
     const body: unknown = await response.json()
     if (body && typeof body === 'object' && !Array.isArray(body)) {
-      const problem = body as { detail?: unknown; title?: unknown; code?: unknown }
+      const problem = body as { detail?: unknown; title?: unknown; code?: unknown; reason?: unknown }
       const code = typeof problem.code === 'string' ? problem.code : undefined
+      const reason = typeof problem.reason === 'string' ? problem.reason : undefined
       if (typeof problem.detail === 'string' && problem.detail)
-        return { message: problem.detail, code }
+        return { message: problem.detail, code, reason }
       if (typeof problem.title === 'string' && problem.title)
-        return { message: problem.title, code }
-      return { message: `Request failed (${response.status})`, code }
+        return { message: problem.title, code, reason }
+      return { message: `Request failed (${response.status})`, code, reason }
     }
   } catch {
     /* non-JSON error */
@@ -77,15 +80,11 @@ async function readApiProblem(response: Response): Promise<{ message: string; co
   return { message: `Request failed (${response.status})` }
 }
 
-async function responseError(response: Response): Promise<ApiError> {
+export async function responseError(response: Response): Promise<ApiError> {
   const problem = await readApiProblem(response)
   return response.status === 401
     ? new UnauthorizedError(problem.message, problem.code)
-    : new ApiError(response.status, problem.message, problem.code)
-}
-
-export async function readApiError(response: Response): Promise<string> {
-  return (await readApiProblem(response)).message
+    : new ApiError(response.status, problem.message, problem.code, problem.reason)
 }
 
 async function request<T>(path: string, init: { method: string; body?: unknown }): Promise<T> {

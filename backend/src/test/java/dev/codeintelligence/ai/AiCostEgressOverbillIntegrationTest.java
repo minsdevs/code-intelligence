@@ -12,8 +12,8 @@ import org.junit.jupiter.api.Test;
  * activation is possible until manual reconciliation.
  */
 class AiCostEgressOverbillIntegrationTest extends CostEgressHarness {
-    /** ceil(128000 * 0.15 + 16384 * 0.60) microUSD, above the 22472 reservation. */
-    static final long OVERBILLED = 29_031;
+    /** prompt_tokens 128000 + completion_tokens 16384, above the reservation. */
+    static final long OVERBILLED = 144_384;
 
     @Test
     @DisplayName("C13-30 over-billing is recorded in full, latched and blocks further calls")
@@ -29,9 +29,10 @@ class AiCostEgressOverbillIntegrationTest extends CostEgressHarness {
         onlyDurablyIntendedEvent(plan);
         String requestId = (String) plan.get("requestId");
         Map<String, Object> row = requestRow(requestId);
+        assertThat(reserved(plan)).isLessThan(OVERBILLED);
         assertThat(row)
                 .containsEntry("status", "SETTLED")
-                .containsEntry("reserved_micro_usd", RESERVATION)
+                .containsEntry("reserved_micro_usd", reserved(plan))
                 .containsEntry("actual_micro_usd", OVERBILLED);
         var journalRow = journalRow(requestId);
         assertThat(journalRow.path("status").stringValue()).isEqualTo("SETTLED");
