@@ -14,14 +14,18 @@ Windows x64 and Linux x64 (Ubuntu 22.04+). See [desktop packaging](desktop.md#na
 Windows/Linux packages and installation were not executed on the development Mac;
 this source preparation does not change the production release verdict below.
 Hosted Windows native acceptance (unsigned development runtime) passed native boundaries,
-startup, import/analysis and encrypted restart. The encrypted backup now passes capacity
-admission and reaches the Java source worker, which fails while exporting sources
-(`CHECKPOINT_EXPORT` / `BACKUP_SOURCE_SOURCE_FAILURE`); Windows backup/restore is unresolved.
+startup, import/analysis and encrypted restart. The source export failure recorded here
+earlier (`CHECKPOINT_EXPORT` / `BACKUP_SOURCE_SOURCE_FAILURE`) and the later restore timeout
+were fixed by #135 and #149; the hosted run for `692cf18` (2026-11-22) passed on both Windows
+and macOS. The two later runs, both on 2026-12-10 for dependency-update branches, failed on
+Windows within five minutes. Their reports have expired, so the cause is unknown and Windows
+needs a fresh passing run before it counts as verified.
 
 Product update (2026-10-05): repository overview, searchable snapshot results and local relationship/source navigation are implemented. Learning management is removed while stored data is preserved. See [current implementation and scoped native results](multilanguage-plan-2026-10-02/11-first-implementation.md), including the initial native FAIL, resumed PASS, account controls, and reviewed V26-to-V27 backup compatibility. Developer ID/notarization and production release remain pending. The dated audit records below retain their historical scope.
 
-Latest packaged candidate: [release-gate units and candidate LA8ZS9](audit/release-gate-units-la8zs9-2026-10-07.md),
-after the [review follow-up on 1lvULq](audit/review-follow-up-1lvulq-2026-10-06.md).
+Latest packaged candidate: [performance and eligibility gates, candidate Wz3Rs9](audit/perf-gate-2026-10-13.md),
+after the [release-blocker follow-up](audit/release-blockers-2026-10-12.md) and the
+[install and update round](audit/install-update-2026-10-11.md).
 The device-origin credential refresh/CAS and revision-bound GitHub consumers are implemented;
 real-account refresh/revoke/SSO and clean-machine installation are not certified by synthetic tests.
 The current candidate is a local ad-hoc Validation build, not a public release. Use the exact
@@ -33,13 +37,25 @@ including source/note/history preservation, recovery and a further normal restar
 Each case passed six recorded checks;79 synthetic contracts passed. Full crash/
 power-loss coverage and real-user database acceptance remain separate.
 
-The latest development candidate is **LA8ZS9** (`19300fa`). It merges ten
+The latest development candidate is **Wz3Rs9** (`9f2583c`, 2026-10-13). It lowers incremental
+memory by slicing TypeScript programs at 8MiB instead of 12MiB and running the bundled
+PostgreSQL with 32MB of shared buffers. The integrated regression recorded 6,652 passes,
+0 failures and 63 skips; the package passed 36 product checks, both owner-crash cases, 8 race
+checks and the large incremental-versus-clean-full comparison. Medium and large incremental
+RSS stayed inside the 4GiB and 6GiB limits, but every timing was taken under load and is
+diagnostic only, and the second large run has an incomplete RSS sample. The formal twenty-run
+gate was **not run** for this candidate. Signing, notarization, clean-machine, independent
+security, human UX and legal gates are still blocked. **Formal release remains NO_GO.**
+Commits after `9f2583c`, including the Windows fixes and dependency updates, are not part of
+this package.
+
+The previous development candidate, **LA8ZS9** (`19300fa`), merged ten
 release-gate units (row-level matrices for G-IMPORT, G-EVIDENCE, G-JOB, G-ACCURACY,
 G-PERF, G-SEC, G-COST, G-RECOVERY, G-UX, G-NATIVE/G-UPDATE and stage 7) with four
 High fixes (connection-URI password redaction, stale job-worker fencing, retained-source
 inspection timing, Git filter-driver execution) and the false-certainty wording and
 progress announcement fixes, and ships Electron/Chromium licences and third-party
-notices. It passes 36 product checks, both crash cases and the twenty-run gate (p95
+notices. It passed 36 product checks, both crash cases and the twenty-run gate (p95
 **8,734ms**, maximum idle RSS **1,513,568KiB**). Open High findings remain (analyzer
 isolation, updater, flow/impact verdicts) and no gate is complete.
 
