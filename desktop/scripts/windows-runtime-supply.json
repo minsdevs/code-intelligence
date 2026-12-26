@@ -30,9 +30,9 @@
     "license": "MIT; Lua MIT"
   },
   "dotnet": {
-    "version": "10.0.401",
-    "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-win-x64.zip",
-    "sha256": "c1b96dea223e1ab2af8a51187e0cc96338d14c68834be1656136be18953cea09",
+    "version": "10.0.405",
+    "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip",
+    "sha256": "d88229e853e254122027af63a802d62bbc70e3e83779b1a7adfebb00def9c794",
     "license": "MIT and THIRD-PARTY-NOTICES.TXT"
   }
 }

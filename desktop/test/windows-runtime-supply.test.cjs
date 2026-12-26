@@ -114,7 +114,7 @@ test('PE provenance, required native modules and extension SQL are mandatory', t
   for (const [name, supply] of Object.entries(supplies)) { sources[name] = { ...supply, notice: 'notices/' + name }; put(root, sources[name].notice, 'fixture notice'); }
   for (const [name, value] of inventory(root)) if (value.pe) files[name] = { sha256: value.hash, sources: ['jdk'], method: 'fixture' };
   put(root, 'jre/release', 'JAVA_VERSION="21.0.8"\n');
-  put(root, 'cache/GarnetServer.runtimeconfig.json', JSON.stringify({ runtimeOptions: { tfm: 'net10.0', rollForward: 'Disable', includedFrameworks: [{ name: 'Microsoft.NETCore.App', version: '10.0.12' }] } }));
+  put(root, 'cache/GarnetServer.runtimeconfig.json', JSON.stringify({ runtimeOptions: { tfm: 'net10.0', rollForward: 'Disable', includedFrameworks: [{ name: 'Microsoft.NETCore.App', version: '10.0.16' }] } }));
   const provenance = { format: 1, sources, files };
   assert.throws(() => verifyWindowsRuntime({ root, provenance, supplies }), /REQUIRED_EXTENSION_CONTROL/);
   for (const name of ['vector', 'pg_trgm']) { put(root, `postgres/share/extension/${name}.control`, `default_version = '1.0'\nmodule_pathname = '$libdir/${name}'`); put(root, `postgres/share/extension/${name}--1.0.sql`, 'select 1;'); }
@@ -139,7 +139,7 @@ test('PE provenance, required native modules and extension SQL are mandatory', t
   assert.throws(() => requireWindowsReadiness({ root, platform: 'win32', arch: 'x64' }), { code: 'WINDOWS_PACKAGING_NOT_READY' });
   fs.unlinkSync(path.join(root, 'unexpected.txt'));
   const configuration = path.join(root, 'cache/GarnetServer.runtimeconfig.json'), original = fs.readFileSync(configuration);
-  put(root, 'cache/GarnetServer.runtimeconfig.json', JSON.stringify({ runtimeOptions: { tfm: 'net10.0', framework: { name: 'Microsoft.NETCore.App', version: '10.0.12' } } }));
+  put(root, 'cache/GarnetServer.runtimeconfig.json', JSON.stringify({ runtimeOptions: { tfm: 'net10.0', framework: { name: 'Microsoft.NETCore.App', version: '10.0.16' } } }));
   assert.throws(() => verifyWindowsRuntime({ root, provenance, supplies }), /CACHE_SELF_CONTAINED_REQUIRED/);
   fs.writeFileSync(configuration, original);
   provenance.sources.jdk.sha256 = '0'.repeat(64); assert.throws(() => verifyWindowsRuntime({ root, provenance, supplies }), /UNPINNED_SUPPLY/);

@@ -183,7 +183,7 @@ function verifyWindowsRuntime({ root, manifest, provenance, supplies }) {
   try { options = JSON.parse(fs.readFileSync(path.join(root, 'cache/GarnetServer.runtimeconfig.json'), 'utf8')).runtimeOptions; } catch { fail('CACHE_SELF_CONTAINED_REQUIRED'); }
   if (!options || options.tfm !== 'net10.0' || options.framework || options.frameworks || (options.rollForward !== undefined && options.rollForward !== 'Disable')
     || !Array.isArray(options.includedFrameworks) || options.includedFrameworks.length !== 1
-    || options.includedFrameworks[0].name !== 'Microsoft.NETCore.App' || options.includedFrameworks[0].version !== '10.0.12') fail('CACHE_SELF_CONTAINED_REQUIRED');
+    || options.includedFrameworks[0].name !== 'Microsoft.NETCore.App' || options.includedFrameworks[0].version !== '10.0.16') fail('CACHE_SELF_CONTAINED_REQUIRED');
   require('./native-runtime-policy.cjs').verifyPostgresExtensions(root, 'postgres/share');
   return { files: files.size, native: [...files.values()].filter(item => item.pe).length, closure: validateClosure(files) };
 }

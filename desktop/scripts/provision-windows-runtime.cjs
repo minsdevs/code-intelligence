@@ -7,6 +7,7 @@ const { selectWindowsToolchain } = require('./windows-toolchain.cjs');
 const { extractZip } = require('./windows-runtime-archive.cjs');
 const { parsePe, systemDll, inventory, validateClosure } = require('./windows-pe-policy.cjs');
 const SUPPLIES = require('./windows-runtime-supply.json');
+const JSON_PACKAGE = version => `<PackageVersion Include="System.Text.Json" Version="${version}" />`;
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function command(binary, args, cwd, env = process.env) {
   const result = spawnSync(binary, args, { cwd, env, stdio: 'inherit', windowsHide: true, timeout: 1200000 });
@@ -98,10 +99,15 @@ async function provision(destination) {
   for (const name of fs.readdirSync(path.join(vector, 'sql')).filter(name => /^vector--.*\.sql$/.test(name))) copy(path.join(vector, 'sql', name), path.join(pg, 'share', 'extension', name));
   const cache = path.join(runtime, 'cache');
   phase = 'garnet-publish';
+  // Garnet 2.2.0 pins System.Text.Json 10.0.5, which has high-severity advisories that NuGet audit
+  // reports as build errors. Later Garnet releases pin the affected 11.0.0. Move only this package.
+  const packages = path.join(garnet, 'Directory.Packages.props'), pins = fs.readFileSync(packages, 'utf8').split(JSON_PACKAGE('10.0.5'));
+  if (pins.length !== 2) throw new Error('Unexpected Garnet System.Text.Json version');
+  fs.writeFileSync(packages, pins.join(JSON_PACKAGE('10.0.16')));
   // Publication renames this private build tree. Persistent compiler/MSBuild
   // servers would retain SDK/source handles and prevent that rename on Windows.
   command(path.join(dotnet, 'dotnet.exe'), ['publish', path.join(garnet, 'main', 'GarnetServer', 'GarnetServer.csproj'), '--disable-build-servers', '-c', 'Release', '-f', 'net10.0', '-r', 'win-x64', '--self-contained', 'true',
-    '-p:PublishSingleFile=false', '-p:PublishReadyToRun=false', '-p:RollForward=Disable', '-p:RuntimeFrameworkVersion=10.0.12', '-p:RestorePackagesWithLockFile=true', '-o', cache], garnet, env);
+    '-p:PublishSingleFile=false', '-p:PublishReadyToRun=false', '-p:RollForward=Disable', '-p:RuntimeFrameworkVersion=10.0.16', '-p:RestorePackagesWithLockFile=true', '-o', cache], garnet, env);
   phase = 'garnet-stage';
   // Upstream publishes a test PFX with every build. It must never ship as a usable credential.
   if (fs.existsSync(path.join(cache, 'testcert.pfx'))) fs.unlinkSync(path.join(cache, 'testcert.pfx'));

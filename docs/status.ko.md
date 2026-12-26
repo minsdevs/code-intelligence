@@ -14,14 +14,17 @@
 [플랫폼별 패키징](desktop.ko.md#플랫폼별-데스크톱-패키징)을 참고하십시오.
 개발 맥에서 Windows/Linux 빌드·설치는 실행하지 않았으며, 아래 정식 릴리스 판정은 유지합니다.
 GitHub 호스트 Windows 네이티브 수용 검사(unsigned 개발 런타임)는 native 경계, 시작,
-가져오기·분석, 암호화 재시작까지 통과했습니다. 암호화 백업은 용량 확인을 통과하고
-Java 소스 워커까지 도달하지만, 소스 내보내기 단계(`CHECKPOINT_EXPORT` /
-`BACKUP_SOURCE_SOURCE_FAILURE`)에서 실패합니다. Windows 백업·복원은 미해결입니다.
+가져오기·분석, 암호화 재시작까지 통과했습니다. 이전에 여기에 적었던 소스 내보내기 실패
+(`CHECKPOINT_EXPORT` / `BACKUP_SOURCE_SOURCE_FAILURE`)와 그 뒤의 복원 시간 초과는 #135와
+#149에서 고쳤고, `692cf18`의 호스트 실행(2026-11-22)이 Windows와 macOS 모두 통과했습니다.
+이후 2026-12-10에 의존성 업데이트 브랜치에서 돈 두 번은 Windows에서 5분 안에 실패했습니다.
+보고서 보관 기간이 지나 원인은 알 수 없으므로, 새 실행이 통과해야 Windows를 검증된 것으로 봅니다.
 
 2026-10-05 제품 개편: 레포 개요·분석 시점별 검색 표·선택 주변 관계·보관 소스 탐색을 구현했습니다. 학습 관리는 제거하고 기존 데이터는 보존했습니다. [현재 구현과 실제 앱 검증 범위](multilanguage-plan-2026-10-02/11-first-implementation.md)에 최초 native FAIL/후속 PASS, 계정 연결 관리, 검토된 V26→V27 백업 호환성을 구분했습니다. Developer ID 서명·공증·정식 배포는 아직 완료하지 않았습니다. 아래 날짜별 감사 기록은 과거 범위를 유지합니다.
 
-최신 패키징 후보는 [출시 게이트 단위와 LA8ZS9](audit/release-gate-units-la8zs9-2026-10-07.md)와 그 앞의
-[1lvULq 리뷰 후속](audit/review-follow-up-1lvulq-2026-10-06.md)을 따릅니다. device-origin 인증 갱신의 영속 claim/CAS와 GitHub 소비자의 자격증명 revision 검증을
+최신 패키징 후보는 [성능 측정·자격 게이트와 Wz3Rs9](audit/perf-gate-2026-10-13.md)와 그 앞의
+[출시 차단 항목 후속](audit/release-blockers-2026-10-12.md),
+[설치·업데이트 라운드](audit/install-update-2026-10-11.md)를 따릅니다. device-origin 인증 갱신의 영속 claim/CAS와 GitHub 소비자의 자격증명 revision 검증을
 구현했습니다. 합성 시험은 실계정 refresh·철회·SSO나 새 기기 설치를 인증하지 않습니다.
 후보는 로컬 ad-hoc Validation 앱이며 공개 릴리스가 아닙니다. 아래 과거 앱 경로가 아니라
 최신 보고서의 정확한 후보·격리 claim 및 증거를 사용하십시오.
@@ -31,7 +34,16 @@ Java 소스 워커까지 도달하지만, 소스 내보내기 단계(`CHECKPOINT
 복구와 추가 정상 재시작을 확인했습니다. 각6개 점검과 합성 회귀79개가 통과했습니다.
 전체 중단·전원손실 시험과 기존 사용자 DB 적용 검증은 별도로 남아 있습니다.
 
-최신 개발 후보 **LA8ZS9**(`19300fa`)는 출시 게이트 단위 10개(G-IMPORT·G-EVIDENCE·G-JOB·G-ACCURACY·
+최신 개발 후보는 **Wz3Rs9**(`9f2583c`, 2026-10-13)입니다. TypeScript 프로그램을 나누는 크기를
+12MiB에서 8MiB로, 내장 PostgreSQL의 공유 버퍼를 32MB로 줄여 증분 분석 메모리를 낮췄습니다.
+통합 회귀는 통과 6,652개, 실패 0개, 건너뜀 63개입니다. 패키지는 기능 36개, 강제종료 두 경계,
+경합 8개, 대규모 증분 분석과 전체 재분석의 결과 비교를 통과했습니다. medium·large 증분 RSS는
+4GiB·6GiB 상한 안이었지만, 시간은 모두 부하가 있는 상태에서 잰 진단값이고 large 둘째 회차는
+RSS 표본이 불완전합니다. 이 후보로 정식 20회 측정은 **실행하지 않았습니다**. 서명·공증·새 기기·
+독립 보안·사람 UX·법무 게이트도 막혀 있습니다. **정식 출시는 여전히 No-Go**입니다.
+`9f2583c` 뒤의 커밋(Windows 수정, 의존성 업데이트 등)은 이 패키지에 들어 있지 않습니다.
+
+이전 개발 후보 **LA8ZS9**(`19300fa`)는 출시 게이트 단위 10개(G-IMPORT·G-EVIDENCE·G-JOB·G-ACCURACY·
 G-PERF·G-SEC·G-COST·G-RECOVERY·G-UX·G-NATIVE/G-UPDATE·7단계의 행 단위 검증표)를 병합했습니다. High 결함
 4건(연결 URI 비밀번호 노출, 이전 작업 worker의 상태 덮어쓰기, 보관 소스 쓰기의 검사 시간 산입, Git filter
 driver 실행)과 확정처럼 보이던 관계 문구·분석 진행 알림을 고쳤고, Electron/Chromium 라이선스와 제3자 고지를
