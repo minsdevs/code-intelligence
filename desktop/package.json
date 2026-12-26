@@ -30,7 +30,10 @@
   "overrides": {
     "app-builder-lib@26.15.3": {
       "@electron/get": "file:../../scripts/builder-downloader"
-    }
+    },
+    "cross-spawn": "7.1.2",
+    "node-gyp": "13.2.0",
+    "tar": "8.2.1"
   },
   "build": {
     "appId": "dev.codeintelligence.desktop",
