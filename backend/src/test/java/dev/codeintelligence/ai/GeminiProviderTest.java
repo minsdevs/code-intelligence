@@ -27,15 +27,18 @@ class GeminiProviderTest {
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1beta/models/gemini-2.5-flash", this::model);
+        server.createContext("/v1beta/models/gemini-2.5-flash:generateContent", this::chat);
+        server.createContext("/v1beta/models", this::list);
         server.createContext("/v1beta/models/gemini-embedding-001:embedContent", this::embed);
         server.start();
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         provider = new GeminiProvider(
-                new AiProperties.Gemini("", base, "gemini-2.5-flash", "gemini-embedding-001"),
+                new AiProperties.Gemini("", base, "gemini-embedding-001"),
                 RestClient.builder(),
                 JsonMapper.builder().build(),
                 "gemini-test-key",
-                "gemini-2.5-flash");
+                "gemini-2.5-flash",
+                new AiGeneration(null, 1024));
     }
 
     @AfterEach
@@ -59,6 +62,37 @@ class GeminiProviderTest {
         assertThat(vector).hasSize(1536);
         assertThat(lastPath).isEqualTo("/v1beta/models/gemini-embedding-001:embedContent");
         assertThat(lastBody).contains("\"outputDimensionality\":1536");
+    }
+
+    @Test
+    void chatSendsTheChosenOutputLimit() {
+        assertThat(provider.chat(new AIProvider.ChatRequest("sys", "hello", true))
+                        .explanation())
+                .isEqualTo("ok");
+        assertThat(lastBody).contains("\"maxOutputTokens\":1024");
+    }
+
+    @Test
+    void listsOnlyModelsThatGenerateText() {
+        assertThat(provider.models()).containsExactly(new AIProvider.Model("gemini-2.5-flash", null));
+        assertThat(lastKey).isEqualTo("gemini-test-key");
+        assertThat(lastPath).isEqualTo("/v1beta/models");
+    }
+
+    private void chat(HttpExchange exchange) throws IOException {
+        lastBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        respond(exchange, """
+                {"candidates":[{"content":{"parts":[{"text":"{\\"explanation\\":\\"ok\\",\\"claims\\":[],\\"alternatives\\":[]}"}]}}]}
+                """);
+    }
+
+    private void list(HttpExchange exchange) throws IOException {
+        lastKey = header(exchange, "x-goog-api-key");
+        lastPath = exchange.getRequestURI().getPath();
+        respond(exchange, """
+                {"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                  {"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]}]}
+                """);
     }
 
     private void model(HttpExchange exchange) throws IOException {

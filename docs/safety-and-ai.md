@@ -4,7 +4,7 @@
 
 [← Back to README](../README.md)
 
-## AI providers, models, and cost
+## AI providers, models, and token limits
 
 AI is optional. Static analysis, graph exploration, history and search work without
 a provider. Explicit BYOK credentials in Settings are encrypted and scoped to their
@@ -12,22 +12,35 @@ owner; plaintext keys are not returned. Missing credentials or OFF/reconnect sta
 never opt a user in through an environment key. The key owner pays the provider;
 the project includes no hosted AI allowance.
 
-The desktop candidate supports the local owner's Assistant Q&A using the pinned
-`gpt-4o-mini-2024-07-18` model. Saving a key performs no provider call and leaves
-desktop AI off. Set daily/monthly USD limits (both default to zero), then explicitly
-activate the budget. Each question needs a fresh review and one-use approval for
-its exact masked context and maximum reservation. Amounts use integer micro-USD;
-the conservative reservation uses the full input bound and capped output, not an
-estimate of typical charges. Main sends once and records usage plus journal/DB
-settlement before returning an answer. Unknown outcomes retain their reservation;
-OFF prevents new sends but does not cancel an already issued provider request.
+The desktop candidate supports the local owner's Assistant Q&A with an OpenAI model
+that the owner picks. No model is built in or preselected: Settings loads the model
+list with the owner's key, and shows the shutdown date when the provider reports one.
+Loading the list sends only the key, also while desktop AI is off. The list API reports
+neither reasoning support nor output limits, so the reasoning effort and the output
+token cap are chosen by hand; a value the model refuses is reported after the first
+request, and a refusal uses no tokens.
+
+Saving a key performs no provider call and leaves desktop AI off. Set daily/monthly
+token limits (both default to zero), then explicitly activate them. Each question
+needs a fresh review and one-use approval for its exact masked context and maximum
+reservation. The reservation is the size of the request in bytes plus a framing
+allowance and the full output cap, so it is an upper bound, not an estimate. Main
+sends once and records the reported token usage plus journal/DB settlement before
+returning an answer. Unknown outcomes retain their reservation; OFF prevents new
+sends but does not cancel an already issued provider request.
+
+The app does not show or limit money. The price per token depends on the chosen
+model, and the provider bills the key owner. Journal, database and backup fields keep
+their older `micro_usd` names; rows with price version `token-count-v1` hold token
+counts. Older rows stay in micro-USD and are never added to token totals. Updating
+resets earlier USD limits to zero, so AI stays off until token limits are set.
 
 Other desktop providers, embeddings and unapproved helper calls remain unavailable.
-The versioned price contract expires and fails closed; actual provider invoices,
-paid requests and signed native confinement have not been validated. See the
+Paid requests, provider-reported totals against real invoices, and signed native
+confinement have not been validated. The earlier USD design is recorded in the
 [cost contract and limitations](audit/strict-ai-cost-integration-2026-10-03.md).
 The browser development path retains OpenAI/Gemini support and the soft
-`AI_DAILY_TOKEN_LIMIT` guard; it does not provide the desktop monetary contract.
+`AI_DAILY_TOKEN_LIMIT` guard; it does not provide the desktop token limits.
 
 ## Privacy and trust boundaries
 
@@ -103,7 +116,7 @@ not a production deployment.
   Desktop key storage, budget activation and approval of each question are separate
   actions. An issued request can finish after OFF and stays counted while pending.
   Local analysis and copyable context previews remain available. The browser development
-  path still does not provide a strict monetary budget guarantee.
+  path still does not provide strict token limits.
 
 ### Current analysis boundaries
 

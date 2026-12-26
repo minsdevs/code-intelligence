@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const https = require('node:https');
 const dns = require('node:dns');
-const { createHttpsTransport } = require('../src/ai-https-transport.cjs');
+const { createHttpsTransport, createHttpsModelList } = require('../src/ai-https-transport.cjs');
 
 const MAX_RESPONSE = 2 * 1024 * 1024;
 const STATIC_ERROR = 'AI provider response unavailable';
@@ -25,18 +25,18 @@ function unavailable(error) {
   assert.deepEqual(Object.keys(error), []);
   return true;
 }
-function fixture(t, { requestError, endError, lookupImpl = (_host, _options, callback) => {
+function fixture(t, { create = createHttpsTransport, requestError, endError, lookupImpl = (_host, _options, callback) => {
   callback(null, [{ address: '1.1.1.1', family: 4 }]);
 } } = {}) {
   t.mock.method(https, 'request', () => { throw new Error('Test attempted forbidden real HTTPS'); });
   t.mock.method(dns, 'lookup', () => { throw new Error('Test attempted forbidden real DNS'); });
   const calls = []; const incoming = []; const lookups = [];
-  const transport = createHttpsTransport((options, callback) => {
+  const transport = create((options, callback) => {
     const client = new EventEmitter();
     client.destroyCalls = 0; client.endCalls = 0;
     client.destroy = () => { client.destroyCalls++; return client; };
     client.end = bytes => {
-      client.endCalls++; client.bodyReference = bytes; client.bodyAtEnd = Buffer.from(bytes);
+      client.endCalls++; client.bodyReference = bytes; client.bodyAtEnd = bytes && Buffer.from(bytes);
       if (endError) throw endError;
       return client;
     };
@@ -170,7 +170,7 @@ test('maximum accepted request body and credential are sent once', async t => {
   assert.equal(f.calls.length, 1); assert.equal(f.calls[0].client.bodyAtEnd.length, 1024 * 1024);
 });
 
-for (const statusCode of [199, 301, 302, 303, 307, 308, 400, 401, 408, 429, 500, 503, undefined, '200', 200.5]) {
+for (const statusCode of [199, 301, 302, 303, 307, 308, 402, 408, 409, 500, 503, undefined, '200', 200.5]) {
   test(`provider status ${String(statusCode)} fails without redirect or retry`, async t => {
     const f = fixture(t); const rejected = assert.rejects(f.transport(request()), unavailable);
     // Object assignment preserves an explicitly absent/invalid status for this synthetic response.
@@ -179,6 +179,18 @@ for (const statusCode of [199, 301, 302, 303, 307, 308, 400, 401, 408, 429, 500,
     await rejected;
     assert.equal(incoming.destroyCalls, 1); assert.equal(f.calls[0].client.destroyCalls, 1);
     assert.equal(f.calls.length, 1);
+  });
+}
+for (const statusCode of [400, 401, 403, 404, 413, 422, 429]) {
+  test(`provider refusal ${statusCode} returns its JSON once for classification, without retry`, async t => {
+    const f = fixture(t); const result = f.transport(request()); const bytes = Buffer.from('{"error":{"code":"synthetic"}}');
+    complete(f.respond({ statusCode, headers: { 'content-type': 'application/json', 'retry-after': '0' } }), bytes);
+    assert.deepEqual(await result, { statusCode, body: bytes, providerRequestId: null });
+    assert.equal(f.calls.length, 1);
+  });
+  test(`provider refusal ${statusCode} without JSON stays unavailable`, async t => {
+    const f = fixture(t); const rejected = assert.rejects(f.transport(request()), unavailable);
+    f.respond({ statusCode, headers: { 'content-type': 'text/html' } }); await rejected; assert.equal(f.calls.length, 1);
   });
 }
 for (const [label, headers] of [
@@ -468,4 +480,30 @@ test('the transport deadline destroys a request whose DNS callback has not retur
   const late = await pendingLookup;
   assert.equal(late.error, null); // DNS cancellation itself is not promised; the request is already closed.
   assert.equal(f.calls[0].client.destroyCalls, 1); assertSingleResolution(f);
+});
+
+test('model list request is one pinned GET that carries only the key', async t => {
+  const f = fixture(t, { create: createHttpsModelList }); const result = f.transport('synthetic-test-credential');
+  const { options, client } = f.calls[0];
+  assert.deepEqual(options, { protocol: 'https:', hostname: 'api.openai.com', port: 443, path: '/v1/models', method: 'GET', agent: false,
+    rejectUnauthorized: true, servername: 'api.openai.com', lookup: options.lookup, minVersion: 'TLSv1.2',
+    headers: { Accept: 'application/json', Authorization: 'Bearer synthetic-test-credential', 'Accept-Encoding': 'identity' } });
+  assert.equal(client.endCalls, 1); assert.equal(client.bodyReference, undefined);
+  complete(f.respond(), Buffer.from('{"data":[]}'));
+  assert.deepEqual(await result, { statusCode: 200, body: Buffer.from('{"data":[]}'), providerRequestId: null });
+  assert.equal((await lookupOutcome(f)).address[0].address, '1.1.1.1');
+});
+for (const credential of [undefined, null, '', 'two words', 'line\nbreak', 'a'.repeat(4097)]) {
+  test(`model list refuses credential ${JSON.stringify(credential)?.slice(0, 20)} before any call`, async t => {
+    const f = fixture(t, { create: createHttpsModelList });
+    await assert.rejects(f.transport(credential), unavailable); assert.equal(f.calls.length, 0);
+  });
+}
+test('model list stops at its own 20 second deadline and when the caller aborts', async t => {
+  fakeTime(t); const f = fixture(t, { create: createHttpsModelList });
+  const late = assert.rejects(f.transport('synthetic'), unavailable); t.mock.timers.tick(20000); await late;
+  assert.equal(f.calls[0].client.destroyCalls, 1);
+  const controller = new AbortController(); const stopped = assert.rejects(f.transport('synthetic', controller.signal), unavailable);
+  controller.abort(); await stopped; assert.equal(f.calls[1].client.destroyCalls, 1);
+  await assert.rejects(f.transport('synthetic', controller.signal), unavailable); assert.equal(f.calls.length, 2);
 });

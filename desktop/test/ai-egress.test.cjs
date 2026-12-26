@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createAiEgress, LIMITS, CATALOG_TTL_MS, PLAN_TTL_MS } = require('../src/ai-egress.cjs');
+const { createAiEgress, LIMITS, PLAN_TTL_MS, TOKEN_UNIT } = require('../src/ai-egress.cjs');
 const { initializeSafetyJournal, openSafetyJournal } = require('../src/safety-journal.cjs');
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -33,13 +33,13 @@ async function fixture(t, patch = {}) {
   let journal; let authority;
   const model = {
     provider: 'openai', model: 'fixture-model', operation: 'CHAT', endpointId: 'openai.chat', adapterVersion: 'fixture-adapter-1',
-    tokenizerId: 'fixture-tokenizer', tokenizerVersion: '1', costContractSha256: sha('fixture bounds'), priceVersion: 'fixture-price-1',
-    priceSha256: sha('fixture prices'), verifiedAtEpochMs: controls.time, inputTokenLimit: '1000', embeddingTokenLimit: '1000', outputTokenLimit: '100',
-    rates: { inputMicroUsdPerMillion: '1000000', cachedInputMicroUsdPerMillion: '500000', outputMicroUsdPerMillion: '2000000', embeddingMicroUsdPerMillion: '3000000', fixedMicroUsd: '3' },
+    tokenizerId: 'fixture-tokenizer', tokenizerVersion: '1', costContractSha256: sha('fixture bounds'), priceVersion: TOKEN_UNIT,
+    priceSha256: sha('fixture unit'), inputTokenLimit: '1000', embeddingTokenLimit: '1000', outputTokenLimit: '100',
     validateBody: (body, expected) => body.model === expected.model && body.max_tokens === Number(expected.outputTokenMax)
       && typeof body.prompt === 'string' && Object.keys(body).every(k => ['model', 'max_tokens', 'prompt'].includes(k)),
     inputBound: () => ({ inputTokens: '10', embeddingInputTokens: '0' }),
     readUsage: body => body.usage,
+    readRejection: (statusCode, body) => { if (!body.error) throw new Error('synthetic adapter secret'); return body.error; },
   };
   controls.catalog = model;
   const settings = { ownerUserId: '1', revision: '2', provider: model.provider, model: model.model, state: 'ACTIVE' };
@@ -136,21 +136,22 @@ async function fixture(t, patch = {}) {
   return result;
 }
 function response(usage = { inputTokens: '5', cachedInputTokens: '0', outputTokens: '7', embeddingInputTokens: '0' }) {
-  return { statusCode: 200, providerRequestId: 'fixture-response-1', body: Buffer.from(JSON.stringify({ answer: 'synthetic answer', usage })) };
+  return { statusCode: 200, providerRequestId: 'fixture-response-1', body: Buffer.from(JSON.stringify({ answer: 'synthetic answer',
+    usage: usage && { reasoningTokens: '0', ...usage } })) };
 }
 function approve(meta) { return { requestId: meta.requestId, approvalId: meta.approvalId, payloadSha256: meta.payloadSha256 }; }
 
 // Core path and accounting.
-test('fresh OFF; exact bytes are privately owned, bound, sent once, then settled without reserve markup', async t => {
+test('fresh OFF; exact bytes are privately owned, bound, sent once, then settled at the reported tokens', async t => {
   const f = await fixture(t); assert.deepEqual(f.core.diagnostics(), { aiOff: true, recoveryOnly: true });
   await f.on(); const input = f.input(); const expected = Buffer.from(input.body); const meta = await f.core.prepare(input);
-  assert.equal(meta.reservedMicroUsd, '59'); assert.equal(meta.wireBodySha256, sha(expected));
+  assert.equal(meta.reservedMicroUsd, '30'); assert.equal(meta.wireBodySha256, sha(expected));
   const { payloadSha256, ...binding } = meta; assert.equal(payloadSha256, sha(canonical(binding)));
   assert.equal(meta.wireBodyBytes, String(expected.length)); assert.equal(meta.dispatchBinding.wireBodyBytes, meta.wireBodyBytes);
   input.body.fill(120); f.commit(meta); await f.core.approve(approve(meta)); const result = await f.send(meta);
-  assert.equal(result.actualMicroUsd, '22'); assert.equal(f.controls.sent.length, 1); assert.deepEqual(f.controls.sent[0].body, expected);
+  assert.equal(result.actualMicroUsd, '12'); assert.equal(f.controls.sent.length, 1); assert.deepEqual(f.controls.sent[0].body, expected);
   assert.deepEqual(f.controls.sent[0].original, Buffer.alloc(expected.length));
-  assert.equal(f.journal.snapshot().requests[0].status, 'SETTLED'); assert.equal(f.pg.requests[0].actualMicroUsd, '22');
+  assert.equal(f.journal.snapshot().requests[0].status, 'SETTLED'); assert.equal(f.pg.requests[0].actualMicroUsd, '12');
   assert.equal(f.controls.sent[0].origin, 'https://api.openai.com'); assert.equal(f.controls.sent[0].path, '/v1/chat/completions');
   assert.equal(f.controls.sent[0].redirects, 0); assert.equal(f.controls.sent[0].retries, 0);
   assert.ok(f.controls.trace.indexOf('pg.DISPATCHED') < f.controls.trace.indexOf('transport'));
@@ -160,9 +161,12 @@ test('fresh OFF; exact bytes are privately owned, bound, sent once, then settled
   assert.doesNotMatch(JSON.stringify(meta), /private prompt|fixture-credential|https:/);
 });
 
-test('reservation uses one final integer ceil and settlement has no 110% factor', async t => {
-  const f = await fixture(t); f.model.rates = { inputMicroUsdPerMillion: '1', cachedInputMicroUsdPerMillion: '0', outputMicroUsdPerMillion: '1', embeddingMicroUsdPerMillion: '0', fixedMicroUsd: '0' };
-  await f.on(); const { meta } = await f.request(); assert.equal(meta.reservedMicroUsd, '1'); const result = await f.send(meta); assert.equal(result.actualMicroUsd, '1');
+test('reservation is the input bound plus the output cap; settlement is the reported tokens, reasoning included once', async t => {
+  const f = await fixture(t); await f.on(); const { meta } = await f.request();
+  assert.equal(meta.reservedMicroUsd, '30'); assert.equal(meta.priceVersion, 'token-count-v1');
+  f.controls.transport = async () => response({ inputTokens: '5', cachedInputTokens: '0', outputTokens: '7', reasoningTokens: '6', embeddingInputTokens: '0' });
+  assert.equal((await f.send(meta)).actualMicroUsd, '12');
+  assert.equal(f.pg.evidence[0].usageDimensions.units.REASONING_TOKENS, '6');
 });
 
 test('embedding contract and fixed Gemini endpoint use measured embedding dimensions', async t => {
@@ -171,18 +175,19 @@ test('embedding contract and fixed Gemini endpoint use measured embedding dimens
   Object.assign(f.settings, { provider: 'gemini' }); await f.on();
   f.controls.transport = async () => response({ inputTokens: '0', cachedInputTokens: '0', outputTokens: '0', embeddingInputTokens: '5' });
   const { meta } = await f.request({ provider: 'gemini', operation: 'EMBEDDING', outputTokenCap: '0', body: Buffer.from('{"model":"fixture-model","max_tokens":0,"prompt":"synthetic"}') });
-  assert.equal(meta.reservedMicroUsd, '37'); assert.equal((await f.send(meta)).actualMicroUsd, '18');
+  assert.equal(meta.reservedMicroUsd, '10'); assert.equal((await f.send(meta)).actualMicroUsd, '5');
   assert.equal(f.controls.sent[0].path, '/v1beta/models/fixture-model:embedContent'); assert.equal(f.controls.sent[0].headers['x-goog-api-key'], 'fixture-credential');
 });
 
 for (const [label, mutate] of [
   ['absent catalog', f => { f.controls.catalog = null; }],
-  ['old price', f => { f.model.verifiedAtEpochMs -= CATALOG_TTL_MS + 1; }],
-  ['future catalog', f => { f.model.verifiedAtEpochMs++; }],
+  ['amounts in another unit', f => { f.model.priceVersion = 'fixture-price-1'; }],
   ['unknown tokenizer', f => { f.model.inputBound = null; }],
   ['unknown output cap', f => { f.model.validateBody = () => false; }],
-  ['missing rate', f => { delete f.model.rates.outputMicroUsdPerMillion; }],
-  ['overflow cost', f => { f.model.rates.fixedMicroUsd = '9223372036854775807'; }],
+  ['missing refusal reader', f => { delete f.model.readRejection; }],
+  ['input over the limit', f => { f.model.inputTokenLimit = '9'; }],
+  ['overflowing token total', f => { f.model.inputTokenLimit = '9223372036854775807';
+    f.model.inputBound = () => ({ inputTokens: '9223372036854775807', embeddingInputTokens: '0' }); }],
   ['arbitrary endpoint', f => { f.model.endpointId = 'http://127.0.0.1'; }],
   ['wrong model', f => { f.model.model = 'other'; }],
   ['async bound', f => { f.model.inputBound = async () => ({ inputTokens: '0', embeddingInputTokens: '0' }); }],
@@ -208,15 +213,15 @@ test('approval and request IDs bind the prepared body; approved payload cannot b
 for (const stage of ['approve', 'execute']) test(`changed quote at ${stage} invalidates the approval`, async t => {
   const f = await fixture(t); await f.on(); const meta = await f.core.prepare(f.input()); f.commit(meta);
   if (stage === 'execute') await f.core.approve(approve(meta));
-  f.model.rates.outputMicroUsdPerMillion = '2000001';
+  f.model.outputTokenLimit = '99';
   await failure(stage === 'approve' ? f.core.approve(approve(meta)) : f.send(meta), 'CHANGED');
   assert.equal(f.controls.sent.length, 0);
 });
-for (const kind of ['wall', 'monotonic', 'catalog']) test(`${kind} expiry cannot extend a pending approval`, async t => {
-  const f = await fixture(t); await f.on(); if (kind === 'catalog') f.model.verifiedAtEpochMs -= CATALOG_TTL_MS - 10;
+for (const kind of ['wall', 'monotonic']) test(`${kind} expiry cannot extend a pending approval`, async t => {
+  const f = await fixture(t); await f.on();
   const { meta } = await f.request();
   if (kind === 'monotonic') f.controls.ticks += PLAN_TTL_MS;
-  else f.controls.time += kind === 'catalog' ? 10 : PLAN_TTL_MS;
+  else f.controls.time += PLAN_TTL_MS;
   await failure(f.send(meta), 'EXPIRED'); assert.equal(f.controls.sent.length, 0);
 });
 
@@ -249,7 +254,7 @@ test('complete PG duplicate IDs and omitted B obligation block activation', asyn
 });
 
 test('daily and monthly budgets include all outstanding holds across prior UTC buckets', async t => {
-  const f = await fixture(t); await f.on(); const { meta } = await f.request(); f.pg.gate.dailyLimitMicroUsd = '58';
+  const f = await fixture(t); await f.on(); const { meta } = await f.request(); f.pg.gate.dailyLimitMicroUsd = '29';
   await failure(f.send(meta), 'BUDGET_EXCEEDED'); assert.equal(f.controls.sent.length, 0);
 });
 
@@ -261,7 +266,7 @@ for (const [name, value] of [
   const f = await fixture(t); await f.on(); f.controls.transport = async () => value === undefined
     ? { statusCode: 200, providerRequestId: null, body: Buffer.from('{"answer":"synthetic"}') } : response(value);
   const { meta } = await f.request(); await failure(f.send(meta), 'USAGE_UNKNOWN');
-  const row = f.journal.snapshot().requests[0]; assert.equal(row.status, 'UNKNOWN_HELD'); assert.equal(row.reservedMicroUsd, '59');
+  const row = f.journal.snapshot().requests[0]; assert.equal(row.status, 'UNKNOWN_HELD'); assert.equal(row.reservedMicroUsd, '30');
   assert.equal(row.actualMicroUsd, null); assert.equal(f.core.diagnostics().aiOff, true); assert.equal(f.controls.sent.length, 1);
   await failure(f.send(meta), 'OFF'); assert.equal(f.controls.sent.length, 1);
 });
@@ -280,7 +285,7 @@ for (const mode of ['evidence', 'corruptEvidence', 'SETTLED']) test(`provider re
   const f = await fixture(t); await f.on(); const { meta } = await f.request(); f.controls.fail = mode;
   await failure(f.send(meta)); const row = f.journal.snapshot().requests[0];
   assert.equal(row.status, mode === 'SETTLED' ? 'SETTLED' : 'UNKNOWN_HELD');
-  assert.equal(row.actualMicroUsd, mode === 'SETTLED' ? '22' : null); assert.equal(f.core.diagnostics().aiOff, true);
+  assert.equal(row.actualMicroUsd, mode === 'SETTLED' ? '12' : null); assert.equal(f.core.diagnostics().aiOff, true);
   assert.equal(f.controls.sent.length, 1);
 });
 
@@ -294,16 +299,16 @@ test('journal I/O failure after provider response gives no answer, no second sen
 test('settlement survives answer persistence failure and restart; pending bytes cannot be replayed', async t => {
   const f = await fixture(t); await f.on(); const { meta } = await f.request();
   await assert.rejects(f.send(meta).then(() => { throw new Error('synthetic answer database failure'); }));
-  assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '22'); await f.reopen();
-  assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '22'); assert.equal(f.core.diagnostics().aiOff, true);
+  assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '12'); await f.reopen();
+  assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '12'); assert.equal(f.core.diagnostics().aiOff, true);
   await f.on(); await failure(f.core.prepare(f.input({ requestId: meta.requestId })), 'DUPLICATE');
 });
 
 test('observed overspend is recorded fully and latches OFF without clamping', async t => {
   const f = await fixture(t); await f.on(); f.controls.transport = async () => response({ inputTokens: '50', cachedInputTokens: '0', outputTokens: '70', embeddingInputTokens: '0' });
   const { meta } = await f.request(); const result = await f.send(meta);
-  assert.equal(result.actualMicroUsd, '193'); assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '193');
-  assert.equal(f.pg.requests[0].actualMicroUsd, '193'); assert.equal(f.core.diagnostics().aiOff, true);
+  assert.equal(result.actualMicroUsd, '120'); assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '120');
+  assert.equal(f.pg.requests[0].actualMicroUsd, '120'); assert.equal(f.core.diagnostics().aiOff, true);
 });
 
 test('two simultaneous transports, third blocked; each admitted body has one journal UUID', async t => {
@@ -328,7 +333,7 @@ test('OFF during provider wait still accounts for an observed response', async t
   const f = await fixture(t); await f.on(); const waiting = deferred(); const entered = deferred();
   f.controls.transport = async () => { entered.resolve(); await waiting.promise; return response(); };
   const { meta } = await f.request(); const sending = f.send(meta); await entered.promise; await f.core.latch(); waiting.resolve();
-  assert.equal((await sending).actualMicroUsd, '22'); assert.equal(f.journal.snapshot().requests[0].status, 'SETTLED');
+  assert.equal((await sending).actualMicroUsd, '12'); assert.equal(f.journal.snapshot().requests[0].status, 'SETTLED');
   assert.equal(f.core.diagnostics().aiOff, true);
 });
 
@@ -337,7 +342,7 @@ test('close waits for active settlement, zeroes owned bytes and closes journal a
   f.controls.transport = async () => { entered.resolve(); await waiting.promise; return response(); };
   const { meta } = await f.request(); const sending = f.send(meta); await entered.promise; const closing = f.core.close();
   let ended = false; closing.then(() => { ended = true; }); await new Promise(resolve => setImmediate(resolve)); assert.equal(ended, false);
-  waiting.resolve(); await sending; await closing; assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '22');
+  waiting.resolve(); await sending; await closing; assert.equal(f.journal.snapshot().requests[0].actualMicroUsd, '12');
   await failure(f.core.prepare(f.input()), 'CLOSED');
 });
 
@@ -356,7 +361,7 @@ test('restore union retains B-only, PG-only and identical UUID obligations; stay
   const b = await f.core.prepare(f.input()); f.commit(b); f.pg.requests = f.pg.requests.filter(r => r.requestId !== a.meta.requestId); f.pg.evidence = [];
   await f.core.reconcile({ restoreId: crypto.randomUUID() });
   const rows = f.journal.snapshot().requests; assert.equal(rows.length, 2);
-  assert.equal(rows.find(r => r.requestId === a.meta.requestId).actualMicroUsd, '22');
+  assert.equal(rows.find(r => r.requestId === a.meta.requestId).actualMicroUsd, '12');
   assert.equal(rows.find(r => r.requestId === b.requestId).status, 'UNKNOWN_HELD');
   assert.equal(f.core.diagnostics().aiOff, true);
   await failure(f.core.activate({ ownerUserId: '1', policyRevision: '3', policySha256: f.pg.gate.policySha256, userApproved: false }), 'APPROVAL_REQUIRED');
@@ -381,16 +386,16 @@ test('day/month rollover never removes prior unknown liability from either budge
   f.controls.transport = async () => { throw new Error('synthetic timeout'); };
   await failure(f.send(unknown.meta));
   f.controls.time = Date.parse('2026-11-01T12:00:00Z'); f.controls.ticks += 29 * 86400000;
-  f.model.verifiedAtEpochMs = f.controls.time; f.controls.transport = null;
-  await f.on(); f.pg.gate.dailyLimitMicroUsd = '100'; f.pg.gate.monthlyLimitMicroUsd = '100';
+  f.controls.transport = null;
+  await f.on(); f.pg.gate.dailyLimitMicroUsd = '59'; f.pg.gate.monthlyLimitMicroUsd = '59';
   const next = await f.request(); await failure(f.send(next.meta), 'BUDGET_EXCEEDED');
-  assert.equal(f.controls.sent.length, 1); assert.equal(f.journal.snapshot().requests[0].reservedMicroUsd, '59');
+  assert.equal(f.controls.sent.length, 1); assert.equal(f.journal.snapshot().requests[0].reservedMicroUsd, '30');
 });
 
 test('monthly settled spend blocks even when daily spend is below limit', async t => {
   const f = await fixture(t); await f.on(); const prior = await f.request(); await f.send(prior.meta);
   f.controls.time += 86400000; f.controls.ticks += 86400000; await f.core.latch(); await f.on();
-  f.pg.gate.dailyLimitMicroUsd = '100'; f.pg.gate.monthlyLimitMicroUsd = '80';
+  f.pg.gate.dailyLimitMicroUsd = '41'; f.pg.gate.monthlyLimitMicroUsd = '41';
   const next = await f.request(); await failure(f.send(next.meta), 'BUDGET_EXCEEDED'); assert.equal(f.controls.sent.length, 1);
 });
 
@@ -404,7 +409,7 @@ test('counterfeit pg proof flag and known zero actual cannot replace main observ
   const f = await fixture(t); await f.on(); const { meta } = await f.request();
   f.pg.evidence.push({ requestId: meta.requestId, proofSha256: sha('counterfeit'), mainEpoch: f.mainEpoch, receiptType: 'USAGE',
     providerRequestId: null, usageDimensions: { units: { INPUT_TOKENS: '0', OUTPUT_TOKENS: '0' } }, actualMicroUsd: '0' });
-  const result = await f.send(meta); assert.equal(result.actualMicroUsd, '22');
+  const result = await f.send(meta); assert.equal(result.actualMicroUsd, '12');
   assert.notEqual(result.proofSha256, sha('counterfeit')); assert.equal(f.pg.evidence.length, 2);
 });
 
@@ -445,10 +450,10 @@ test('restore UUID collision preserves larger liability and blocks reactivation'
 
 test('complete PG-only settled liability is conservatively imported as held, not trusted as a main settlement', async t => {
   const f = await fixture(t); const meta = await f.core.prepare(f.input()); const row = f.commit(meta);
-  Object.assign(row, { status: 'SETTLED', actualMicroUsd: '22', proofSha256: sha('old pg proof') });
+  Object.assign(row, { status: 'SETTLED', actualMicroUsd: '12', proofSha256: sha('old pg proof') });
   await f.core.reconcile({ restoreId: crypto.randomUUID() });
   const restored = f.journal.snapshot().requests[0]; assert.equal(restored.status, 'UNKNOWN_HELD');
-  assert.equal(restored.actualMicroUsd, null); assert.equal(restored.reservedMicroUsd, '59'); assert.equal(restored.dispatchIntent, true);
+  assert.equal(restored.actualMicroUsd, null); assert.equal(restored.reservedMicroUsd, '30'); assert.equal(restored.dispatchIntent, true);
 });
 
 test('restart imports a committed reservation which crashed before its first B append, never sends it', async t => {
@@ -465,12 +470,6 @@ test('body cap accepts exact bounded UTF8 with nested containers and surrogate p
   assert.equal(body.length, LIMITS.bodyBytes); const meta = await f.core.prepare(f.input({ body })); assert.equal(meta.wireBodySha256, sha(body));
 });
 
-test('catalog boundary has no usable quote at the 30-day deadline and a bounded quote immediately before it', async t => {
-  const f = await fixture(t); f.model.verifiedAtEpochMs = f.controls.time - CATALOG_TTL_MS + 1;
-  const meta = await f.core.prepare(f.input()); assert.equal(meta.dispatchBinding.validUntilEpochMs, String(f.controls.time + 1));
-  f.controls.time++; await failure(f.core.prepare(f.input()), 'EXPIRED'); assert.equal(f.controls.sent.length, 0);
-});
-
 test('callbacks and the public facade never contain a permit or OS encryption key', async t => {
   const f = await fixture(t); await f.on(); const { meta } = await f.request(); await f.send(meta);
   const observation = f.authority.readDispatch(meta.requestId);
@@ -480,22 +479,47 @@ test('callbacks and the public facade never contain a permit or OS encryption ke
   assert.equal(f.authority.readSettlement(crypto.randomUUID(), sha('none')), null);
 });
 
-test('observed cached input is discounted only in actual settlement, with dimensions retained', async t => {
+test('cached input counts once in the settlement and stays visible in the evidence', async t => {
   const f = await fixture(t); await f.on();
   f.controls.transport = async () => response({ inputTokens: '5', cachedInputTokens: '4', outputTokens: '7', embeddingInputTokens: '0' });
-  const { meta } = await f.request(); assert.equal(meta.reservedMicroUsd, '59');
-  const result = await f.send(meta); assert.equal(result.actualMicroUsd, '20');
+  const { meta } = await f.request(); assert.equal(meta.reservedMicroUsd, '30');
+  const result = await f.send(meta); assert.equal(result.actualMicroUsd, '12');
   assert.equal(f.pg.evidence[0].usageDimensions.units.CACHED_INPUT_TOKENS, '4');
 });
 for (const cached of [undefined, '6', '-1', 0, '01']) test(`missing/invalid cached input ${String(cached)} preserves full hold`, async t => {
   const f = await fixture(t); await f.on(); f.controls.transport = async () => response({ inputTokens: '5', cachedInputTokens: cached, outputTokens: '7', embeddingInputTokens: '0' });
   const { meta } = await f.request(); await failure(f.send(meta), 'USAGE_UNKNOWN'); assert.equal(f.journal.snapshot().requests[0].status, 'UNKNOWN_HELD');
-  assert.equal(f.journal.snapshot().requests[0].reservedMicroUsd, '59');
+  assert.equal(f.journal.snapshot().requests[0].reservedMicroUsd, '30');
 });
-test('missing cached rate or cached premium is unsupported instead of an understated reservation', async t => {
-  const f = await fixture(t); delete f.model.rates.cachedInputMicroUsdPerMillion;
-  await failure(f.core.prepare(f.input()), 'UNSUPPORTED'); f.model.rates.cachedInputMicroUsdPerMillion = '1000001';
-  await failure(f.core.prepare(f.input()), 'UNSUPPORTED'); assert.equal(f.controls.sent.length, 0);
+for (const [status, category] of [[400, 'REASONING_EFFORT'], [401, 'KEY'], [404, 'MODEL'], [429, 'RATE_LIMIT']]) {
+  test(`refusal ${status} settles at zero tokens, returns only its category and leaves AI on`, async t => {
+    const f = await fixture(t); await f.on();
+    f.controls.transport = async () => ({ statusCode: status, providerRequestId: 'fixture-refusal',
+      body: Buffer.from(JSON.stringify({ error: category, message: 'private prompt' })) });
+    const { meta } = await f.request(); const result = await f.send(meta);
+    assert.equal(result.rejection, category); assert.equal(result.actualMicroUsd, '0'); assert.equal(result.body.length, 0);
+    const row = f.journal.snapshot().requests[0]; assert.equal(row.status, 'SETTLED'); assert.equal(row.actualMicroUsd, '0');
+    assert.deepEqual([f.pg.evidence[0].receiptType, f.pg.evidence[0].usageDimensions.units.INPUT_TOKENS, f.pg.evidence[0].usageDimensions.units.OUTPUT_TOKENS],
+      ['USAGE', '0', '0']);
+    assert.equal(f.core.diagnostics().aiOff, false); f.controls.transport = null;
+    const next = await f.request(); assert.equal((await f.send(next.meta)).actualMicroUsd, '12'); assert.equal(f.controls.sent.length, 2);
+  });
+}
+for (const [label, answer] of [['without an error object', { usage: {} }], ['with an unknown category', { error: 'private prompt' }]]) {
+  test(`refusal ${label} keeps the full hold and turns AI off`, async t => {
+    const f = await fixture(t); await f.on();
+    f.controls.transport = async () => ({ statusCode: 400, providerRequestId: null, body: Buffer.from(JSON.stringify(answer)) });
+    const { meta } = await f.request(); await failure(f.send(meta), 'USAGE_UNKNOWN');
+    assert.equal(f.journal.snapshot().requests[0].status, 'UNKNOWN_HELD'); assert.equal(f.core.diagnostics().aiOff, true);
+  });
+}
+test('amounts recorded in micro-USD by an earlier build are kept but never added to the token limits', async t => {
+  const f = await fixture(t); const old = f.commit(await f.core.prepare(f.input()));
+  Object.assign(old, { priceVersion: 'openai-gpt-4o-mini-2024-07-18', reservedMicroUsd: '9000000', liabilityFloorMicroUsd: '9000000', status: 'UNKNOWN_HELD' });
+  f.pg.gate.dailyLimitMicroUsd = '30'; f.pg.gate.monthlyLimitMicroUsd = '30';
+  await f.on(); assert.equal(f.journal.snapshot().requests[0].reservedMicroUsd, '9000000');
+  const { meta } = await f.request(); assert.equal((await f.send(meta)).actualMicroUsd, '12');
+  const next = await f.request(); await failure(f.send(next.meta), 'BUDGET_EXCEEDED');
 });
 
 test('main lifecycle offline latch never reads or writes PG and preserves durable OFF', async t => {

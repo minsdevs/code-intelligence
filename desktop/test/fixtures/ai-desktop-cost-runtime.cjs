@@ -10,7 +10,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createAiEgressPostgres } = require('../../src/ai-egress-postgres.cjs');
 const { openDesktopAiGateway } = require('../../src/ai-desktop-gateway.cjs');
-const { SUPPORTED_MODEL } = require('../../src/ai-model-contracts.cjs');
 const { createSourceVault } = require('../../src/source-vault.cjs');
 const { createSourceBroker } = require('../../src/source-broker.cjs');
 
@@ -104,12 +103,12 @@ async function main() {
             }
           }
           if (initial.mode === 'throw') throw new Error(`Synthetic provider failure: ${PUBLIC_SYNTHETIC_KEY}`);
-          const response = { id: `chatcmpl-fixture-${request.requestId}`, model: SUPPORTED_MODEL, service_tier: 'default',
+          const response = { id: `chatcmpl-fixture-${request.requestId}`, model: JSON.parse(request.body.toString('utf8')).model, service_tier: 'default',
             choices: [{ message: { role: 'assistant', content: JSON.stringify({ explanation: 'Synthetic desktop answer',
               claims: [{ text: 'The approved file contains the fixture.', confidence: 'HIGH', evidence: ['file:src/App.java:1'] }],
               alternatives: [] }) }, finish_reason: 'stop' }],
             usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, prompt_tokens_details: { cached_tokens: 40 } } };
-          if (initial.mode === 'invalid-usage') delete response.usage.prompt_tokens_details;
+          if (initial.mode === 'invalid-usage') response.usage.prompt_tokens = '100';
           return { statusCode: 200, providerRequestId: `fixture-${request.requestId}`, body: Buffer.from(JSON.stringify(response)) };
         } });
       return gateway;

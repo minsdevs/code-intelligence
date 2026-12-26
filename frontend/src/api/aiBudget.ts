@@ -5,18 +5,17 @@ export type AiBudgetView = {
   state: 'OFF' | 'READY' | 'RECOVERY_REQUIRED'
   policyRevision: string
   activationToken: string | null
-  dailyLimitMicroUsd: string
-  monthlyLimitMicroUsd: string
-  allDatesHeldMicroUsd: string
-  dailySettledMicroUsd: string
-  monthlySettledMicroUsd: string
-  supportedModels: string[]
+  dailyTokenLimit: string
+  monthlyTokenLimit: string
+  heldTokens: string
+  dailyUsedTokens: string
+  monthlyUsedTokens: string
 }
 
 export type AiBudgetLimits = {
   expectedRevision: string
-  dailyLimitMicroUsd: string
-  monthlyLimitMicroUsd: string
+  dailyTokenLimit: string
+  monthlyTokenLimit: string
 }
 
 const MAX_LONG = 9_223_372_036_854_775_807n
@@ -42,31 +41,26 @@ function isActivationToken(value: unknown): value is string {
     && [...value].every(character => character.charCodeAt(0) > 32 && character.charCodeAt(0) < 127)
 }
 
-/** No floating point, exponent, rounding, sign, or implicit nonzero default. */
-export function dollarsToMicroUsd(value: string): string | null {
-  if (value.length > 21 || !/^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(value)) return null
-  const [whole, fraction = ''] = value.split('.')
-  const micro = BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, '0'))
-  return micro <= MAX_LONG ? micro.toString() : null
+/** Whole tokens, plain or grouped by thousands. No sign, decimal, exponent, or implicit nonzero default. */
+export function parseTokens(value: string): string | null {
+  if (!/^(0|[1-9][0-9]*|[1-9][0-9]{0,2}(,[0-9]{3})+)$/.test(value)) return null
+  const tokens = value.replaceAll(',', '')
+  return isBudgetInteger(tokens) ? tokens : null
 }
 
-export function microUsdToDollars(value: string): string {
-  if (!isCanonicalUnsigned(value)) throw new Error('Invalid dollar amount.')
-  const padded = value.padStart(7, '0')
-  const fraction = padded.slice(-6).replace(/0+$/, '')
-  return padded.slice(0, -6) + (fraction ? `.${fraction}` : '')
+export function formatTokens(value: string): string {
+  if (!isCanonicalUnsigned(value)) throw new Error('Invalid token amount.')
+  return BigInt(value).toLocaleString('en-US')
 }
 
 function validateBudget(value: AiBudgetView): AiBudgetView {
   if (!value || typeof value.available !== 'boolean'
     || !['OFF', 'READY', 'RECOVERY_REQUIRED'].includes(value.state)
-    || !isBudgetInteger(value.policyRevision) || !isBudgetInteger(value.dailyLimitMicroUsd)
-    || !isBudgetInteger(value.monthlyLimitMicroUsd)
+    || !isBudgetInteger(value.policyRevision) || !isBudgetInteger(value.dailyTokenLimit)
+    || !isBudgetInteger(value.monthlyTokenLimit)
     || (value.activationToken !== null && !isActivationToken(value.activationToken))
-    || !isCanonicalUnsigned(value.allDatesHeldMicroUsd) || !isCanonicalUnsigned(value.dailySettledMicroUsd)
-    || !isCanonicalUnsigned(value.monthlySettledMicroUsd) || !Array.isArray(value.supportedModels)
-    || !value.supportedModels.every(model => typeof model === 'string' && model.length > 0 && model.length <= 200)
-    || new Set(value.supportedModels).size !== value.supportedModels.length
+    || !isCanonicalUnsigned(value.heldTokens) || !isCanonicalUnsigned(value.dailyUsedTokens)
+    || !isCanonicalUnsigned(value.monthlyUsedTokens)
     || (!value.available && (value.state !== 'OFF' || value.activationToken !== null))) {
     throw new ApiError(502, 'AI budget status is incomplete.')
   }
@@ -78,14 +72,14 @@ export async function getAiBudget(): Promise<AiBudgetView> {
 }
 
 export async function saveAiBudget(input: AiBudgetLimits): Promise<AiBudgetView> {
-  if (!isBudgetInteger(input.expectedRevision) || !isBudgetInteger(input.dailyLimitMicroUsd)
-    || !isBudgetInteger(input.monthlyLimitMicroUsd)) throw new ApiError(400, 'Invalid AI budget limits.')
+  if (!isBudgetInteger(input.expectedRevision) || !isBudgetInteger(input.dailyTokenLimit)
+    || !isBudgetInteger(input.monthlyTokenLimit)) throw new ApiError(400, 'Invalid AI budget limits.')
   const view = validateBudget(await apiSend<AiBudgetView>('/api/ai/budget', {
     method: 'PUT', body: input, retryOnCsrfFailure: false,
   }))
   // Saving limits never grants activation; inconsistent acknowledgments require a fresh read.
   if (!view.available || view.state === 'READY' || BigInt(view.policyRevision) <= BigInt(input.expectedRevision)
-    || view.dailyLimitMicroUsd !== input.dailyLimitMicroUsd || view.monthlyLimitMicroUsd !== input.monthlyLimitMicroUsd) {
+    || view.dailyTokenLimit !== input.dailyTokenLimit || view.monthlyTokenLimit !== input.monthlyTokenLimit) {
     throw new ApiError(502, 'AI budget change could not be confirmed.')
   }
   return view

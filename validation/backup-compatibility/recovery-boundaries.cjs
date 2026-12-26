@@ -245,7 +245,7 @@ async function installOwnedTransport({ app }, { profile, parent, credentialSha25
   assert.equal(fs.realpathSync(profile), profile);
   assert(profile.startsWith(parent + '/desktop-run-'));
   assert(/^[0-9a-f]{64}$/.test(credentialSha256));
-  const MODEL = 'gpt-4o-mini-2024-07-18';
+  const MODEL = 'synthetic-recovery-model';
   const stats = { attempts: 0, settled: 0, held: 0, refused: 0, credentialMatches: 0, requestBodies: [] };
   let mode = 'refuse', restored = false;
   const sockets = new Set();

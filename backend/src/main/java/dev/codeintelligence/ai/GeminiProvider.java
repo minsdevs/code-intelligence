@@ -17,25 +17,21 @@ public class GeminiProvider implements AIProvider {
     private final JsonMapper json;
     private final String apiKey;
     private final String chatModel;
+    private final AiGeneration generation;
 
-    /**
-     * @param apiKey explicit key (from Settings) or null to fall back to the env-configured key.
-     */
-    public GeminiProvider(
-            AiProperties.Gemini properties, RestClient.Builder restClientBuilder, JsonMapper json, String apiKey) {
-        this(properties, restClientBuilder, json, apiKey, null);
-    }
-
+    /** The key and model are the user's saved choices; neither has a built-in or environment default. */
     public GeminiProvider(
             AiProperties.Gemini properties,
             RestClient.Builder restClientBuilder,
             JsonMapper json,
             String apiKey,
-            String chatModel) {
+            String chatModel,
+            AiGeneration generation) {
         this.properties = properties;
         this.json = json;
-        this.apiKey = apiKey == null || apiKey.isBlank() ? properties.apiKey() : apiKey;
-        this.chatModel = chatModel == null || chatModel.isBlank() ? properties.chatModel() : chatModel;
+        this.apiKey = apiKey;
+        this.chatModel = chatModel;
+        this.generation = generation;
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -47,10 +43,6 @@ public class GeminiProvider implements AIProvider {
                 .baseUrl(stripSlash(properties.baseUrl()))
                 .requestFactory(factory)
                 .build();
-    }
-
-    boolean hasKey() {
-        return apiKey != null && !apiKey.isBlank();
     }
 
     @Override
@@ -74,6 +66,11 @@ public class GeminiProvider implements AIProvider {
     }
 
     @Override
+    public AiGeneration generation() {
+        return generation;
+    }
+
+    @Override
     public void testConnection() {
         String path = "/v1beta/models/" + chatModel;
         try {
@@ -89,6 +86,33 @@ public class GeminiProvider implements AIProvider {
     }
 
     @Override
+    public List<Model> models() {
+        Map<?, ?> response;
+        try {
+            response = restClient
+                    .get()
+                    .uri("/v1beta/models?pageSize=1000")
+                    .header("x-goog-api-key", apiKey)
+                    .retrieve()
+                    .body(Map.class);
+        } catch (RestClientException e) {
+            throw OpenAIProvider.listFailure(e);
+        }
+        if (response == null || !(response.get("models") instanceof List<?> list)) {
+            throw AiModelListException.unavailable();
+        }
+        return list.stream()
+                .filter(item -> item instanceof Map<?, ?> model
+                        && model.get("supportedGenerationMethods") instanceof List<?> methods
+                        && methods.contains("generateContent"))
+                .map(item -> String.valueOf(((Map<?, ?>) item).get("name")).replaceFirst("^models/", ""))
+                .filter(AiSettingsService::validModel)
+                .distinct()
+                .map(id -> new Model(id, null))
+                .toList();
+    }
+
+    @Override
     public ChatResponse chat(ChatRequest request) {
         String path = "/v1beta/models/" + chatModel + ":generateContent";
         Map<String, Object> body = Map.of(
@@ -97,7 +121,7 @@ public class GeminiProvider implements AIProvider {
                 "contents",
                 List.of(Map.of("role", "user", "parts", List.of(Map.of("text", request.user())))),
                 "generationConfig",
-                Map.of("responseMimeType", "application/json"));
+                Map.of("responseMimeType", "application/json", "maxOutputTokens", generation.maxOutputTokens()));
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> response = restClient

@@ -24,7 +24,6 @@ const { prepareNativeRss, openNativeRss } = require('./native-rss.cjs');
 const { prepareIsolatedRun } = require('../../desktop/src/isolated-run.cjs');
 const { validateRuntimeManifest } = require('../../desktop/src/runtime-manifest.cjs');
 const { validationProviderTarget } = require('../../desktop/src/ai-https-transport.cjs');
-const { SUPPORTED_MODEL } = require('../../desktop/src/ai-model-contracts.cjs');
 const { launchEnvironment } = require('../../desktop/scripts/packaged-keychain-acceptance.cjs');
 const { observeStartup, closeValidatedApplication } = require('../../desktop/scripts/native-acceptance-electron.cjs');
 const { captureOwnedApplication } = require('../backup-compatibility/interruption-hooks.cjs');
@@ -34,13 +33,15 @@ const { withDropConfirmation } = require('./drop-confirmation.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const hash = file => sha(fs.readFileSync(file));
 const SYNTHETIC_KEY = 'sk-publicSyntheticPackagedAskKey0123456789ab';
+// The product has no built-in model; the probe picks this synthetic id the way a user picks one from the list.
+const MODEL = 'synthetic-packaged-model';
 const SOURCE = 'src/contact.ts';
 // Dummy personal data (D4 fixture list); none of these may reach the fake provider, preview or plan.
 const PERSONAL = Object.freeze(['jane.sentinel@example.invalid', '078-05-1120', '010-2345-6789', '+44 20 7946 0958',
   '900101-1234567', '4111 1111 1111 1111']);
 const PLACEHOLDERS = Object.freeze(['[EMAIL_1]', '[SSN_1]', '[PHONE_1]', '[PHONE_2]', '[RRN_1]', '[CARD_1]']);
-// 100 input (40 cached) + 50 output tokens at the production gpt-4o-mini contract = 42 microUSD.
-const SETTLED_MICRO_USD = '42';
+// 100 input (40 cached) + 50 output tokens. Cached tokens are part of the input and are not subtracted.
+const SETTLED_TOKENS = '150';
 
 function sourceText() {
   return [
@@ -57,7 +58,7 @@ function sourceText() {
 }
 
 function providerResponse(sequence) {
-  return Buffer.from(JSON.stringify({ id: `chatcmpl-packaged-${sequence}`, model: SUPPORTED_MODEL, service_tier: 'default',
+  return Buffer.from(JSON.stringify({ id: `chatcmpl-packaged-${sequence}`, model: MODEL, service_tier: 'default',
     choices: [{ message: { role: 'assistant', content: JSON.stringify({ explanation: 'Synthetic packaged answer',
       claims: [{ text: 'The approved file defines a contact label.', confidence: 'HIGH', evidence: [] }], alternatives: [] }) },
     finish_reason: 'stop' }],
@@ -202,11 +203,11 @@ async function main(argv = process.argv.slice(2)) {
     assert.equal(job?.status, 'DONE', 'ANALYSIS_NOT_DONE');
 
     // Key save, budget configure and one-use activation through the product API: zero provider calls.
-    const saved = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: SUPPORTED_MODEL, apiKey: SYNTHETIC_KEY });
+    const saved = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: MODEL, reasoningEffort: null, maxOutputTokens: 4096, apiKey: SYNTHETIC_KEY });
     check('save-synthetic-key', { status: saved.status, state: saved.json?.state ?? null, keyEchoed: saved.text.includes(SYNTHETIC_KEY) });
     const initial = await ok('/api/ai/budget');
     const configured = await ok('/api/ai/budget', 'PUT', { expectedRevision: initial.policyRevision,
-      dailyLimitMicroUsd: '1000000', monthlyLimitMicroUsd: '10000000' });
+      dailyTokenLimit: '1000000', monthlyTokenLimit: '10000000' });
     const ready = await ok('/api/ai/budget/activate', 'POST', { expectedRevision: configured.policyRevision,
       activationToken: configured.activationToken });
     check('budget-activated', { state: ready.state, providerRequests: provider.requests.length, aiOff: (await runtimeStatus()).aiOff });
@@ -217,7 +218,7 @@ async function main(argv = process.argv.slice(2)) {
     const preview = await ok(`/api/projects/${projectId}/ai/preview`, 'POST', askBody);
     const approved = await ok(`/api/projects/${projectId}/ai/request-plan`, 'POST', askBody);
     const shown = JSON.stringify(preview) + JSON.stringify(approved);
-    check('approved-plan', { costStatus: approved.costStatus, reservedMicroUsd: approved.cost?.reservedMicroUsd ?? null,
+    check('approved-plan', { tokenStatus: approved.tokenStatus, reservedTokens: approved.tokens?.reservedTokens ?? null,
       previewEqualsPlan: preview.copyablePrompt === approved.userPrompt,
       personalDataShown: PERSONAL.filter(value => shown.includes(value)).length,
       placeholdersShown: PLACEHOLDERS.filter(value => approved.userPrompt.includes(value)),
@@ -239,8 +240,8 @@ async function main(argv = process.argv.slice(2)) {
       personalDataSent: sent ? PERSONAL.filter(value => sent.body.toString('utf8').includes(value)).length : null,
       placeholdersSent: sentPrompt ? PLACEHOLDERS.filter(value => sentPrompt.includes(value)) : [] });
     const after = await ok('/api/ai/budget');
-    check('ledger-after', { state: after.state, held: after.allDatesHeldMicroUsd, daily: after.dailySettledMicroUsd,
-      monthly: after.monthlySettledMicroUsd });
+    check('ledger-after', { state: after.state, held: after.heldTokens, daily: after.dailyUsedTokens,
+      monthly: after.monthlyUsedTokens });
 
     const failures = [];
     if (saved.status !== 200 || saved.text.includes(SYNTHETIC_KEY)) failures.push('KEY_SAVE_UNEXPECTED');
@@ -256,8 +257,8 @@ async function main(argv = process.argv.slice(2)) {
       failures.push('PROVIDER_REQUEST_SHAPE');
     if (sentPrompt !== approved.userPrompt) failures.push('SENT_NOT_APPROVED');
     if (sent && PERSONAL.some(value => sent.body.toString('utf8').includes(value))) failures.push('PERSONAL_DATA_SENT');
-    if (after.dailySettledMicroUsd !== SETTLED_MICRO_USD || after.monthlySettledMicroUsd !== SETTLED_MICRO_USD
-        || after.allDatesHeldMicroUsd !== '0') failures.push('LEDGER_NOT_SETTLED_EXACTLY');
+    if (after.dailyUsedTokens !== SETTLED_TOKENS || after.monthlyUsedTokens !== SETTLED_TOKENS
+        || after.heldTokens !== '0') failures.push('LEDGER_NOT_SETTLED_EXACTLY');
     if (report.socketSamples.some(s => s.remote.length)) failures.push('NON_LOOPBACK_SOCKET');
     report.failures = failures; report.status = failures.length ? 'FAIL' : 'PASS';
   } catch (error) { report.status = 'FAIL'; report.failure = String(error?.message ?? 'PROBE_FAILED').slice(0, 120); }
@@ -283,4 +284,4 @@ async function main(argv = process.argv.slice(2)) {
   return report;
 }
 if (require.main === module) main().catch(error => { console.error(error?.message ?? 'PROBE_FAILED'); process.exitCode = 1; });
-module.exports = { PERSONAL, PLACEHOLDERS, SETTLED_MICRO_USD, packagedVariant, providerResponse, sourceText, startFakeProvider };
+module.exports = { MODEL, PERSONAL, PLACEHOLDERS, SETTLED_TOKENS, packagedVariant, providerResponse, sourceText, startFakeProvider };

@@ -175,7 +175,7 @@ test('loopback provider stand-in counts attempts, settles, holds or refuses with
   assert.equal((await call()).error, 'ECONNREFUSED');
   handle.setMode('settle');
   const settled = await call(); assert.equal(settled.status, 200);
-  const parsed = JSON.parse(settled.body); assert.equal(parsed.model, 'gpt-4o-mini-2024-07-18'); assert.equal(parsed.usage.total_tokens, 1100);
+  const parsed = JSON.parse(settled.body); assert.equal(parsed.model, 'synthetic-recovery-model'); assert.equal(parsed.usage.total_tokens, 1100);
   handle.setMode('hold'); const held = call();
   for (let i = 0; i < 50 && handle.inspect().held === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
   const stats = handle.inspect();

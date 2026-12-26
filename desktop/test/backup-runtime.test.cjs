@@ -15,7 +15,7 @@ const { BackupPostgresError } = require('../src/backup-postgres.cjs');
 const { createBackupPayload, readBackupPayload } = require('../src/backup-payload.cjs');
 const { encryptFile, decryptFile } = require('../src/backup-archive.cjs');
 const { createBackupRecoveryRecords } = require('../src/backup-recovery-records.cjs');
-const { createBackupExportPolicy, upgradeV26FileRow, REVIEWED_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA } = require('../src/backup-export-policy.cjs');
+const { createBackupExportPolicy, upgradeV26FileRow, REVIEWED_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA, TABLE_ADDED_IN } = require('../src/backup-export-policy.cjs');
 const { createMaintenanceVerifier } = require('../src/backup-cost-state.cjs');
 
 const POLICY = createBackupExportPolicy(REVIEWED_SCHEMA);
@@ -1247,12 +1247,12 @@ test('review regression accepts an already removed registered payload only under
 });
 
 function v27Summary(rows) {
-  const result = summary(rows); result.schema = REVIEWED_V27_SCHEMA; delete result.tableCounts.file_capability_outcomes; delete result.tableSha256.file_capability_outcomes; return result;
+  const result = summary(rows); result.schema = REVIEWED_V27_SCHEMA; for (const name of Object.keys(TABLE_ADDED_IN)) { delete result.tableCounts[name]; delete result.tableSha256[name]; } return result;
 }
 function v26Summary(rows) {
   const result = summary(rows); result.schema = REVIEWED_V26_SCHEMA;
   delete result.tableCounts.snapshot_inventory_measurements; delete result.tableSha256.snapshot_inventory_measurements;
-  delete result.tableCounts.file_capability_outcomes; delete result.tableSha256.file_capability_outcomes;
+  for (const name of Object.keys(TABLE_ADDED_IN)) { delete result.tableCounts[name]; delete result.tableSha256[name]; }
   return result;
 }
 test('V26 encrypted archive restores retained sources without mutating the selected archive', async t => {

@@ -35,6 +35,7 @@ const overrides = {
   user_ai_settings: { provider: 'openai' },
   finding_judgments: { status: 'ACCEPTED' },
   file_capability_outcomes: { capability: 'S', status: 'SUCCESS' },
+  user_ai_generation_settings: { max_output_tokens: 4096 },
   source_manifests: { source_kind: 'LOCAL' },
   analysis_generations: { status: 'FAILED' },
   ai_budget_gate: { policy_sha256: hash, journal_hash: hash, journal_projection_sha256: hash },
@@ -197,7 +198,7 @@ for (const table of excluded) {
   });
 }
 
-test('all 51 permitted table projections accept a bounded typed synthetic row', () => {
+test('all 52 permitted table projections accept a bounded typed synthetic row', () => {
   let count = 0;
   for (const { name } of REVIEWED_SCHEMA.tables) {
     if (excluded.includes(name)) continue;
@@ -207,7 +208,7 @@ test('all 51 permitted table projections accept a bounded typed synthetic row', 
     assert.deepEqual(output.values, before); assert.ok(Object.isFrozen(output.values));
     count++;
   }
-  assert.equal(count, 51);
+  assert.equal(count, 52);
 });
 
 const omittedColumns = {
@@ -869,17 +870,21 @@ test('V26 archive schemas remain explicitly incompatible; no historical outcomes
   rejects(() => createBackupExportPolicy(old), 'SCHEMA_MISMATCH');
 });
 
-test('V28/V29/V30 are pinned: export is V30 only, V29 and V27 are exact restore-only inventories and unknown migrations are refused', () => {
-  const { createBackupRestorePolicy, REVIEWED_V29_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA } = require('../src/backup-export-policy.cjs');
+test('V28 to V31 are pinned: export is V31 only, V30, V29 and V27 are exact restore-only inventories and unknown migrations are refused', () => {
+  const { createBackupRestorePolicy, REVIEWED_V30_SCHEMA, REVIEWED_V29_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA } = require('../src/backup-export-policy.cjs');
   assert.deepEqual(REVIEWED_SCHEMA.migrations.slice(26).map(item => item.filename),
-    ['V27__file_analysis_outcomes.sql', 'V28__foreign_key_lookup_indexes.sql', 'V29__local_source_scope.sql', 'V30__file_capability_outcomes.sql']);
+    ['V27__file_analysis_outcomes.sql', 'V28__foreign_key_lookup_indexes.sql', 'V29__local_source_scope.sql', 'V30__file_capability_outcomes.sql',
+      'V31__ai_token_limits.sql']);
   // V30 adds one data table; every earlier reviewed inventory lacks it.
   assert.deepEqual(definition('file_capability_outcomes').columns.map(column => column.name), ['file_id', 'capability', 'status', 'reason']);
   assert.deepEqual(policy.columnsFor('file_capability_outcomes'), ['file_id', 'capability', 'status', 'reason']);
   for (const legacy of [REVIEWED_V29_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA]) {
     assert.equal(legacy.tables.some(item => item.name === 'file_capability_outcomes'), false);
   }
-  assert.deepEqual(REVIEWED_V29_SCHEMA.tables.map(table => table.name), REVIEWED_SCHEMA.tables.map(table => table.name).filter(name => name !== 'file_capability_outcomes'));
+  assert.deepEqual(REVIEWED_V29_SCHEMA.tables.map(table => table.name), REVIEWED_V30_SCHEMA.tables.map(table => table.name).filter(name => name !== 'file_capability_outcomes'));
+  // V31 adds one more data table; V30 is otherwise identical.
+  assert.deepEqual(policy.columnsFor('user_ai_generation_settings'), ['user_id', 'reasoning_effort', 'max_output_tokens']);
+  assert.deepEqual(REVIEWED_V30_SCHEMA.tables, REVIEWED_SCHEMA.tables.filter(table => table.name !== 'user_ai_generation_settings'));
   for (const table of ['local_source_approvals', 'job_local_source_inputs']) {
     assert.deepEqual(definition(table).columns.at(-1), { name: 'scope', type: 'text', nullable: true, generation: 'none' });
     assert.deepEqual(policy.columnsFor(table), []);
@@ -889,10 +894,18 @@ test('V28/V29/V30 are pinned: export is V30 only, V29 and V27 are exact restore-
       assert.deepEqual(legacy.tables.find(item => item.name === table).columns, definition(table).columns.slice(0, -1));
     }
   }
-  // V27 and V29 rows are V30 rows: the same tables select the same columns with the same projection.
+  // V27, V29 and V30 rows are V31 rows: the same tables select the same columns with the same projection.
   const v27 = createBackupRestorePolicy(structuredClone(REVIEWED_V27_SCHEMA));
   const v29 = createBackupRestorePolicy(structuredClone(REVIEWED_V29_SCHEMA));
-  assert.equal(v27.schema, REVIEWED_V27_SCHEMA); assert.equal(v29.schema, REVIEWED_V29_SCHEMA);
+  const v30 = createBackupRestorePolicy(structuredClone(REVIEWED_V30_SCHEMA));
+  assert.equal(v27.schema, REVIEWED_V27_SCHEMA); assert.equal(v29.schema, REVIEWED_V29_SCHEMA); assert.equal(v30.schema, REVIEWED_V30_SCHEMA);
+  for (const { name } of REVIEWED_V30_SCHEMA.tables) assert.deepEqual(v30.columnsFor(name), policy.columnsFor(name));
+  assert.deepEqual(v30.projectRow('file_capability_outcomes', fixture('file_capability_outcomes')),
+    policy.projectRow('file_capability_outcomes', fixture('file_capability_outcomes')));
+  for (const legacy of [v27, v29, v30]) {
+    rejects(() => legacy.columnsFor('user_ai_generation_settings'), 'TABLE_UNKNOWN');
+    rejects(() => legacy.projectRow('user_ai_generation_settings', fixture('user_ai_generation_settings')), 'TABLE_UNKNOWN');
+  }
   assert.deepEqual(REVIEWED_V27_SCHEMA.tables.map(table => table.name), REVIEWED_V29_SCHEMA.tables.map(table => table.name));
   for (const { name } of REVIEWED_V29_SCHEMA.tables) {
     assert.deepEqual(v27.columnsFor(name), policy.columnsFor(name));
@@ -909,6 +922,7 @@ test('V28/V29/V30 are pinned: export is V30 only, V29 and V27 are exact restore-
   assert.equal(createBackupRestorePolicy(structuredClone(REVIEWED_SCHEMA)).schema, REVIEWED_SCHEMA);
   rejects(() => createBackupExportPolicy(structuredClone(REVIEWED_V27_SCHEMA)), 'SCHEMA_MISMATCH');
   rejects(() => createBackupExportPolicy(structuredClone(REVIEWED_V29_SCHEMA)), 'SCHEMA_MISMATCH');
+  rejects(() => createBackupExportPolicy(structuredClone(REVIEWED_V30_SCHEMA)), 'SCHEMA_MISMATCH');
   const hybrids = [
     input => { input.migrations.push(structuredClone(REVIEWED_SCHEMA.migrations[27])); },
     input => { input.tables = structuredClone(REVIEWED_SCHEMA.tables); },
@@ -922,16 +936,30 @@ test('V28/V29/V30 are pinned: export is V30 only, V29 and V27 are exact restore-
   const unscoped = schema();
   for (const table of unscoped.tables.filter(item => ['local_source_approvals', 'job_local_source_inputs'].includes(item.name))) table.columns.pop();
   rejects(() => createBackupRestorePolicy(unscoped), 'SCHEMA_MISMATCH');
-  for (const version of [28, 29, 30]) {
+  for (const version of [28, 29, 30, 31]) {
     const changed = schema(); changed.migrations[version - 1].sha256 = '0'.repeat(64);
     rejects(() => createBackupExportPolicy(changed), 'SCHEMA_MISMATCH');
     rejects(() => createBackupRestorePolicy(changed), 'SCHEMA_MISMATCH');
   }
   const hybridV29 = structuredClone(REVIEWED_V29_SCHEMA); hybridV29.tables = structuredClone(REVIEWED_SCHEMA.tables);
   rejects(() => createBackupRestorePolicy(hybridV29), 'SCHEMA_MISMATCH');
-  const future = schema(); future.migrations.push({ version: 31, filename: 'V31__unreviewed.sql', sha256: hash });
+  const hybridV30 = structuredClone(REVIEWED_V30_SCHEMA); hybridV30.tables = structuredClone(REVIEWED_SCHEMA.tables);
+  rejects(() => createBackupRestorePolicy(hybridV30), 'SCHEMA_MISMATCH');
+  const future = schema(); future.migrations.push({ version: 32, filename: 'V32__unreviewed.sql', sha256: hash });
   rejects(() => createBackupExportPolicy(future), 'SCHEMA_MISMATCH');
   rejects(() => createBackupRestorePolicy(future), 'SCHEMA_MISMATCH');
-  const v28 = schema(); v28.migrations.pop();
-  rejects(() => createBackupRestorePolicy(v28), 'SCHEMA_MISMATCH');
+  const headless = schema(); headless.migrations.pop();
+  rejects(() => createBackupRestorePolicy(headless), 'SCHEMA_MISMATCH');
+});
+test('generation settings keep only a known reasoning effort and an output limit in range', () => {
+  for (const reasoning_effort of [null, 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    const row = fixture('user_ai_generation_settings', { reasoning_effort });
+    assert.deepEqual(policy.projectRow('user_ai_generation_settings', row).values, row);
+  }
+  for (const max_output_tokens of [256, 128000]) assert.equal(policy.projectRow('user_ai_generation_settings',
+    fixture('user_ai_generation_settings', { max_output_tokens })).values.max_output_tokens, max_output_tokens);
+  for (const changes of [{ reasoning_effort: 'extreme' }, { reasoning_effort: '' }, { max_output_tokens: 255 },
+    { max_output_tokens: 128001 }, { max_output_tokens: null }, { user_id: null }]) {
+    rejects(() => policy.projectRow('user_ai_generation_settings', fixture('user_ai_generation_settings', changes)));
+  }
 });

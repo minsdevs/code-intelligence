@@ -53,7 +53,7 @@ class AiCostEgressValidationProviderIntegrationTest extends CostEgressHarness {
                 .isEqualTo(plan.get("userPrompt"));
         assertThat((String) plan.get("userPrompt")).contains("[EMAIL_1]", "[PHONE_1]", "[CARD_1]");
         assertThat(requestRow(plan)).containsEntry("wire_body_sha256", sha(wire));
-        assertObligation((String) plan.get("requestId"), "SETTLED", RESERVATION, ACTUAL);
+        assertObligation((String) plan.get("requestId"), "SETTLED", reserved(plan), ACTUAL);
         Money after = money();
         assertThat(after.held()).isEqualTo(before.held());
         assertThat(after.dailySettled()).isEqualTo(before.dailySettled() + ACTUAL);

@@ -25,8 +25,8 @@ const { ensureOutputParent } = require('../pre-release/owned-output.cjs');
 const { withDropConfirmation } = require('../pre-release/drop-confirmation.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = file => sha(fs.readFileSync(file));
-const MODEL = 'gpt-4o-mini-2024-07-18';
-const SETTLED_MICRO_USD = '210'; // ceil((1000 * 150000 + 100 * 600000) / 1e6) for the synthetic usage.
+const MODEL = 'synthetic-recovery-model';
+const SETTLED_TOKENS = '1100'; // 1000 prompt + 100 completion tokens in the synthetic usage.
 
 // Crafted B-area faults applied to the synthetic profile while the app is stopped. Each models
 // a damaged or newer-major journal that the packaged binary must refuse without repairing it.
@@ -370,7 +370,7 @@ async function main(argv) {
   }
   async function budget() {
     const value = await api('/api/ai/budget');
-    return { state: value.state, held: value.allDatesHeldMicroUsd, daily: value.dailySettledMicroUsd, monthly: value.monthlySettledMicroUsd,
+    return { state: value.state, held: value.heldTokens, daily: value.dailyUsedTokens, monthly: value.monthlyUsedTokens,
       policyRevision: value.policyRevision, activationToken: value.activationToken };
   }
   async function activateAi() {
@@ -390,10 +390,10 @@ async function main(argv) {
       settledActual: facts.settled[ledger.settledRequestId] ?? null, foreignRequests: Object.keys(facts.reserved).filter(id => !ids.includes(id)).length,
       highWaterMonotonic: monotonicHighWater(facts.highWater), torn: facts.torn };
     ledger.checks.push(result); save();
-    assert.equal(view.held, ledger.heldMicroUsd, 'LEDGER_HELD_CHANGED');
-    assert.equal(view.monthly, SETTLED_MICRO_USD, 'LEDGER_SETTLED_CHANGED');
+    assert.equal(view.held, ledger.heldTokens, 'LEDGER_HELD_CHANGED');
+    assert.equal(view.monthly, SETTLED_TOKENS, 'LEDGER_SETTLED_CHANGED');
     for (const id of ids) { assert.equal(result.reserved[id], 1, 'REQUEST_RESERVED_COUNT'); assert.equal(result.dispatched[id], 1, 'REQUEST_DISPATCH_COUNT'); }
-    assert.equal(result.settledActual, SETTLED_MICRO_USD); assert.equal(result.foreignRequests, 0);
+    assert.equal(result.settledActual, SETTLED_TOKENS); assert.equal(result.foreignRequests, 0);
     assert.equal(result.highWaterMonotonic, true); assert.equal(result.torn, false);
     // Each finished launch contributes exactly one row (pre-kill snapshot or final restore).
     const live = transport ? (await bounded(() => transport.evaluate(h => h.inspect()), 5000, 'TRANSPORT_INSPECT_TIMEOUT')).attempts : 0;
@@ -473,27 +473,27 @@ async function main(argv) {
   async function askAi(question, mode) {
     const body = { question };
     const plan = await api(`/api/projects/${projectId}/ai/request-plan`, 'POST', body);
-    assert.equal(plan.costStatus, 'AVAILABLE'); assert.equal(plan.provider, 'openai'); assert.equal(plan.model, MODEL);
+    assert.equal(plan.tokenStatus, 'AVAILABLE'); assert.equal(plan.provider, 'openai'); assert.equal(plan.model, MODEL);
     await bounded(() => transport.evaluate((h, value) => h.setMode(value), mode), 5000, 'TRANSPORT_MODE_TIMEOUT');
     return { plan, body: { ...body, requestPlanToken: plan.requestPlanToken } };
   }
   async function setupCost() {
     phase('cost-enable-ai');
-    const settings = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: MODEL, apiKey: sentinel });
+    const settings = await api('/api/ai/settings', 'PUT', { provider: 'openai', model: MODEL, reasoningEffort: null, maxOutputTokens: 4096, apiKey: sentinel });
     assert.equal(settings.keySet, true); assert.equal(settings.state, 'ENABLED');
     const initial = await budget();
     const configured = await api('/api/ai/budget', 'PUT', { expectedRevision: initial.policyRevision,
-      dailyLimitMicroUsd: '1000000', monthlyLimitMicroUsd: '10000000' });
+      dailyTokenLimit: '1000000', monthlyTokenLimit: '10000000' });
     assert.notEqual(configured.policyRevision, initial.policyRevision);
     await activateAi(); await healthy(false);
     phase('cost-settled-request');
     const first = await askAi('Explain the synthetic recovery function.', 'settle');
     const answered = await request(`/api/projects/${projectId}/ai/ask`, 'POST', first.body);
     const view = await budget();
-    ledger = { settledRequestId: first.plan.requestId, settledReservedMicroUsd: first.plan.cost.reservedMicroUsd,
+    ledger = { settledRequestId: first.plan.requestId, settledReservedTokens: first.plan.tokens.reservedTokens,
       settledAnswerStatus: answered.status, afterSettle: view, checks: [], latchedProbes: [] };
     save();
-    assert.equal(view.monthly, SETTLED_MICRO_USD); assert.equal(view.held, '0');
+    assert.equal(view.monthly, SETTLED_TOKENS); assert.equal(view.held, '0');
     const stats = await bounded(() => transport.evaluate(h => h.inspect()), 5000, 'TRANSPORT_INSPECT_TIMEOUT');
     assert.equal(stats.attempts, 1); assert.equal(stats.settled, 1); assert.equal(stats.credentialMatches, 1);
     check('real-ai-path-settled-nonzero-cost-through-loopback-provider-stand-in');
@@ -501,7 +501,7 @@ async function main(argv) {
   async function dispatchHeldAndCrash() {
     phase('cost-dispatched-request'); await activateAi();
     const second = await askAi('Explain the synthetic recovery function again.', 'hold');
-    ledger.heldRequestId = second.plan.requestId; ledger.heldMicroUsd = second.plan.cost.reservedMicroUsd; save();
+    ledger.heldRequestId = second.plan.requestId; ledger.heldTokens = second.plan.tokens.reservedTokens; save();
     void page.evaluate(async ({ projectId, body }) => {
       const d = window.codeIntelligenceDesktop, headers = { 'X-Code-Intelligence-Token': d.apiToken, 'Content-Type': 'application/json' };
       const csrf = await fetch(d.apiBaseUrl + '/api/csrf', { credentials: 'include', headers: { 'X-Code-Intelligence-Token': d.apiToken } });
@@ -521,7 +521,7 @@ async function main(argv) {
     await launch(false);
     const view = await budget();
     ledger.afterDispatchCrash = view; save();
-    assert.equal(view.held, ledger.heldMicroUsd); assert.equal(view.monthly, SETTLED_MICRO_USD);
+    assert.equal(view.held, ledger.heldTokens); assert.equal(view.monthly, SETTLED_TOKENS);
     await verifyLatchedDispatchRefused('after-dispatch-crash');
     check('in-flight-dispatch-crash-retains-full-hold-and-latched-ai-refuses-new-dispatch');
   }

@@ -41,6 +41,13 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Service
 public final class AiCostLedger {
+    /**
+     * Unit of every amount written since V31: tokens. Column and field names keep "MicroUsd" because the
+     * main journal and existing backups carry them. Rows with another price version are older micro-USD
+     * amounts; they stay as evidence and are never added to a token total.
+     */
+    public static final String TOKEN_UNIT = "token-count-v1";
+
     private static final String ZERO = "0".repeat(64);
     private static final Set<String> BINDING_FIELDS = Arrays.stream(DispatchBinding.class.getRecordComponents())
             .map(java.lang.reflect.RecordComponent::getName)
@@ -151,6 +158,10 @@ public final class AiCostLedger {
                     : BigInteger.valueOf(Math.max(
                             liabilityFloorMicroUsd,
                             Math.max(reservedMicroUsd, actualMicroUsd == null ? 0 : actualMicroUsd)));
+        }
+
+        public boolean countsTokens() {
+            return TOKEN_UNIT.equals(priceVersion);
         }
 
         public boolean hasOriginalBinding() {
@@ -409,6 +420,7 @@ public final class AiCostLedger {
             BigInteger held = BigInteger.ZERO, daily = BigInteger.ZERO, monthly = BigInteger.ZERO;
             for (Request row : rows) {
                 if (row.conflict()) throw error("RECONCILIATION_REQUIRED");
+                if (!row.countsTokens()) continue;
                 if (row.status() == Status.SETTLED) {
                     if (row.budgetDay().equals(day)) daily = daily.add(row.liability());
                     if (sameMonth(row.budgetDay(), day)) monthly = monthly.add(row.liability());

@@ -1,4 +1,4 @@
-import { ApiError, UnauthorizedError, apiGet, apiSend, desktopApiHeaders, primeCsrf, readApiError, readCookie, resolveApiUrl } from './client'
+import { ApiError, UnauthorizedError, apiGet, apiSend, desktopApiHeaders, primeCsrf, readCookie, resolveApiUrl, responseError } from './client'
 import type { AiAskBody, AiAskResponse, AiStatus } from './types'
 
 const CSRF_COOKIE = 'XSRF-TOKEN'
@@ -31,7 +31,7 @@ export async function askAiStream(
     body: JSON.stringify(body),
   })
   if (response.status === 401) throw new UnauthorizedError()
-  if (!response.ok) throw new ApiError(response.status, await readApiError(response))
+  if (!response.ok) throw await responseError(response)
   if (!response.body) throw unknownOutcome('AI response stream is missing.')
   return readSseResult(response.body, onToken)
 }

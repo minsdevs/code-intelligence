@@ -33,6 +33,7 @@ public final class AiMainGatewayClient {
     private static final int MAX_RESPONSE = 4 * 1024 * 1024;
     private static final Set<String> OPERATIONS = Set.of(
             "STATUS",
+            "MODELS",
             "QUOTE",
             "APPROVE",
             "EXECUTE",

@@ -1,13 +1,9 @@
 package dev.codeintelligence.ai;
 
 import java.net.URI;
-import java.util.Arrays;
-import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.util.StringUtils;
 
@@ -31,10 +27,10 @@ public record AiProperties(
             throw new IllegalStateException("app.ai.focus-line-window must be at least 1");
         }
         if (openai == null) {
-            openai = new OpenAi("", "", "", "");
+            openai = new OpenAi("", "", "");
         }
         if (gemini == null) {
-            gemini = new Gemini("", "", "", "");
+            gemini = new Gemini("", "", "");
         }
         openai.validate();
         gemini.validate();
@@ -61,40 +57,14 @@ public record AiProperties(
         return "";
     }
 
-    public List<String> models(String provider) {
-        return switch (provider == null ? "" : provider.strip().toLowerCase(Locale.ROOT)) {
-            case "openai" -> openai.supportedChatModels();
-            case "gemini" -> gemini.supportedChatModels();
-            default -> List.of();
-        };
-    }
-
-    public boolean supportsModel(String provider, String model) {
-        return model != null && models(provider).contains(model.strip());
-    }
-
     public record OpenAi(
             @DefaultValue("") String apiKey,
             @DefaultValue("https://api.openai.com") String baseUrl,
-            @DefaultValue("gpt-4o-mini") String chatModel,
-            @DefaultValue("text-embedding-3-small") String embedModel,
-            @DefaultValue("") String chatModels) {
-        @ConstructorBinding
-        public OpenAi {}
-
-        public OpenAi(String apiKey, String baseUrl, String chatModel, String embedModel) {
-            this(apiKey, baseUrl, chatModel, embedModel, "");
-        }
-
+            @DefaultValue("text-embedding-3-small") String embedModel) {
         void validate() {
             if (StringUtils.hasText(baseUrl)) {
                 AiHostAllowlist.validate(baseUrl);
             }
-            validateModels(supportedChatModels());
-        }
-
-        List<String> supportedChatModels() {
-            return modelList(chatModels, chatModel);
         }
     }
 
@@ -104,45 +74,11 @@ public record AiProperties(
             @DefaultValue("https://generativelanguage.googleapis.com")
             String baseUrl,
 
-            @DefaultValue("gemini-2.5-flash") String chatModel,
-            @DefaultValue("gemini-embedding-001") String embedModel,
-            @DefaultValue("") String chatModels) {
-        @ConstructorBinding
-        public Gemini {}
-
-        public Gemini(String apiKey, String baseUrl, String chatModel, String embedModel) {
-            this(apiKey, baseUrl, chatModel, embedModel, "");
-        }
-
+            @DefaultValue("gemini-embedding-001") String embedModel) {
         void validate() {
             if (StringUtils.hasText(baseUrl)) {
                 AiHostAllowlist.validate(baseUrl);
             }
-            validateModels(supportedChatModels());
-        }
-
-        List<String> supportedChatModels() {
-            return modelList(chatModels, chatModel);
-        }
-    }
-
-    private static List<String> modelList(String configured, String defaultModel) {
-        LinkedHashSet<String> models = new LinkedHashSet<>();
-        if (configured != null) {
-            Arrays.stream(configured.split(","))
-                    .map(String::strip)
-                    .filter(StringUtils::hasText)
-                    .forEach(models::add);
-        }
-        if (StringUtils.hasText(defaultModel)) {
-            models.add(defaultModel.strip());
-        }
-        return List.copyOf(models);
-    }
-
-    private static void validateModels(List<String> models) {
-        if (models.stream().anyMatch(model -> !model.matches("[A-Za-z0-9._:-]{1,200}"))) {
-            throw new IllegalStateException("app.ai chat model ids must contain only safe model characters");
         }
     }
 

@@ -6,7 +6,7 @@ import { I18nProvider } from '../../lib/i18n'
 import AiBudgetSettings from './AiBudgetSettings'
 import SettingsPage from './SettingsPage'
 
-const MODEL = 'gpt-4o-mini-2024-07-18'
+const MODEL = 'synthetic-model'
 let view: AiBudgetView
 let client: QueryClient
 let readFailure: number | null
@@ -27,18 +27,18 @@ function renderBudget(content = <AiBudgetSettings />) {
   return render(<QueryClientProvider client={client}><I18nProvider>{content}</I18nProvider></QueryClientProvider>)
 }
 async function loaded() {
-  const daily = await screen.findByLabelText('Daily limit (USD)')
+  const daily = await screen.findByLabelText('Daily limit (tokens)')
   await waitFor(() => expect(daily).toBeEnabled())
-  return { daily, monthly: screen.getByLabelText('Monthly limit (USD)') }
+  return { daily, monthly: screen.getByLabelText('Monthly limit (tokens)') }
 }
 beforeEach(() => {
   window.localStorage.clear()
   window.localStorage.setItem('code-intelligence.lang', 'en')
   delete window.codeIntelligenceDesktop
   client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } } })
-  view = { available: true, state: 'OFF', policyRevision: '7', dailyLimitMicroUsd: '0', monthlyLimitMicroUsd: '0',
+  view = { available: true, state: 'OFF', policyRevision: '7', dailyTokenLimit: '0', monthlyTokenLimit: '0',
     activationToken: 'synthetic-activation-7',
-    allDatesHeldMicroUsd: '0', dailySettledMicroUsd: '0', monthlySettledMicroUsd: '0', supportedModels: [MODEL] }
+    heldTokens: '0', dailyUsedTokens: '0', monthlyUsedTokens: '0' }
   readFailure = null; mutationFailure = null; gate = null; keySet = true
   fetchMock.mockReset()
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -51,7 +51,7 @@ beforeEach(() => {
       if (mutationFailure) return Response.json({ detail: 'Synthetic private server detail' }, { status: mutationFailure })
       const body = JSON.parse(init?.body as string)
       view = method === 'PUT'
-        ? { ...view, state: 'RECOVERY_REQUIRED', policyRevision: (BigInt(body.expectedRevision) + 1n).toString(), activationToken: 'synthetic-activation-next', dailyLimitMicroUsd: body.dailyLimitMicroUsd, monthlyLimitMicroUsd: body.monthlyLimitMicroUsd }
+        ? { ...view, state: 'RECOVERY_REQUIRED', policyRevision: (BigInt(body.expectedRevision) + 1n).toString(), activationToken: 'synthetic-activation-next', dailyTokenLimit: body.dailyTokenLimit, monthlyTokenLimit: body.monthlyTokenLimit }
         : { ...view, state: 'READY', activationToken: null }
       return Response.json(view)
     }
@@ -59,9 +59,9 @@ beforeEach(() => {
     if (endpoint === '/api/ai/status') return Response.json({ configured: keySet, provider: 'openai', model: MODEL, blockedReason: null })
     if (endpoint === '/api/ai/settings') {
       if (method === 'PUT') { keySet = true; view = { ...view, state: 'OFF' } }
-      return Response.json({ provider: 'openai', model: MODEL, keySet, keyMasked: keySet ? 'synt…key' : null, state: keySet ? 'ENABLED' : 'OFF', activeRequests: 0 })
+      return Response.json({ provider: 'openai', model: MODEL, keySet, keyMasked: keySet ? 'synt…key' : null, state: keySet ? 'ENABLED' : 'OFF', activeRequests: 0,
+        reasoningEffort: null, maxOutputTokens: 4096 })
     }
-    if (endpoint === '/api/ai/settings/models') return Response.json([{ id: MODEL, supportsStreaming: false }])
     if (endpoint === '/api/auth/github/connection') return Response.json({ identityType: 'LOCAL', connected: false, oauthAvailable: false })
     return Response.json({ detail: 'Synthetic missing route' }, { status: 404 })
   })
@@ -74,25 +74,25 @@ describe('AiBudgetSettings', () => {
     renderBudget()
     const { daily, monthly } = await loaded()
     expect(daily).toHaveValue('0'); expect(monthly).toHaveValue('0')
-    expect(await screen.findByText('Budget is off')).toBeInTheDocument()
+    expect(await screen.findByText('Not activated')).toBeInTheDocument()
     await act(async () => { await client.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }) })
     expect(changes()).toHaveLength(0)
   })
 
-  it('saves exact six-place limits, stays unactivated and activates only the reviewed new revision', async () => {
+  it('saves exact grouped limits, stays unactivated and activates only the reviewed new revision', async () => {
     renderBudget()
     const { daily, monthly } = await loaded()
-    fireEvent.change(daily, { target: { value: '0.000001' } })
-    fireEvent.change(monthly, { target: { value: '9007199254.740993' } })
+    fireEvent.change(daily, { target: { value: '200,000' } })
+    fireEvent.change(monthly, { target: { value: '9007199254740993' } })
     expect(screen.getByRole('button', { name: 'Activate AI with these limits' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Save limits and turn off' }))
     expect(await screen.findByText('Reconciliation needed')).toBeInTheDocument()
     expect(changes()).toHaveLength(1)
-    expect(JSON.parse(changes()[0][1].body)).toEqual({ expectedRevision: '7', dailyLimitMicroUsd: '1', monthlyLimitMicroUsd: '9007199254740993' })
+    expect(JSON.parse(changes()[0][1].body)).toEqual({ expectedRevision: '7', dailyTokenLimit: '200000', monthlyTokenLimit: '9007199254740993' })
     const activate = screen.getByRole('button', { name: 'Activate AI with these limits' })
     await waitFor(() => expect(activate).toBeEnabled())
     fireEvent.click(activate)
-    expect(await screen.findByText('Budget is active')).toBeInTheDocument()
+    expect(await screen.findByText('Token limits active')).toBeInTheDocument()
     expect(JSON.parse(changes()[1][1].body)).toEqual({ expectedRevision: '8', activationToken: 'synthetic-activation-next' })
     expect(changes()).toHaveLength(2)
   })
@@ -119,7 +119,7 @@ describe('AiBudgetSettings', () => {
     fireEvent.click(activate)
     expect(await screen.findByRole('alert')).toHaveTextContent('The change could not be confirmed')
     expect(await screen.findByText('Reconciliation needed')).toBeInTheDocument()
-    expect(screen.queryByText('Budget is active')).not.toBeInTheDocument()
+    expect(screen.queryByText('Token limits active')).not.toBeInTheDocument()
     expect(screen.queryByText('Synthetic private server detail')).not.toBeInTheDocument()
     expect(changes()).toHaveLength(1)
   })
@@ -127,10 +127,10 @@ describe('AiBudgetSettings', () => {
   it('does not automatically retry a conflicting save or activate the refreshed revision', async () => {
     mutationFailure = 409
     renderBudget(); await loaded()
-    view = { ...view, policyRevision: '8', dailyLimitMicroUsd: '1000001' }
+    view = { ...view, policyRevision: '8', dailyTokenLimit: '1000001' }
     fireEvent.click(screen.getByRole('button', { name: 'Save limits and turn off' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('budget changed in another operation')
-    await waitFor(() => expect(screen.getByLabelText('Daily limit (USD)')).toHaveValue('1.000001'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('token limits changed in another operation')
+    await waitFor(() => expect(screen.getByLabelText('Daily limit (tokens)')).toHaveValue('1,000,001'))
     expect(changes()).toHaveLength(1)
     expect(JSON.parse(changes()[0][1].body).expectedRevision).toBe('7')
   })
@@ -138,7 +138,7 @@ describe('AiBudgetSettings', () => {
   it('blocks unavailable controls even if form handlers are called directly', async () => {
     view = { ...view, available: false, activationToken: null }
     renderBudget()
-    await screen.findByText('Spending limits and budget activation are unavailable in this connection.')
+    await screen.findByText('Token limits and activation are unavailable in this connection.')
     const save = screen.getByRole('button', { name: 'Save limits and turn off' })
     expect(save).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Activate AI with these limits' })).toBeDisabled()
@@ -153,6 +153,7 @@ describe('AiBudgetSettings', () => {
     const activate = screen.getByRole('button', { name: 'Activate AI with these limits' })
     expect(activate).toBeDisabled(); fireEvent.click(activate)
     expect(changes()).toHaveLength(0)
+    expect(screen.getByText(/Limits are not set/)).toBeInTheDocument()
   })
 
   it('uses an approval once and never retains it in mutation variables or replays it after failure', async () => {
@@ -173,11 +174,11 @@ describe('AiBudgetSettings', () => {
     }
     view = { ...view, activationToken: 'synthetic-fresh-activation' }
     mutationFailure = null
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh spending limits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh token limits' }))
     await waitFor(() => expect(activate).toBeEnabled())
     expect(changes()).toHaveLength(1)
     fireEvent.click(activate)
-    expect(await screen.findByText('Budget is active')).toBeInTheDocument()
+    expect(await screen.findByText('Token limits active')).toBeInTheDocument()
     expect(changes()).toHaveLength(2)
     expect(JSON.parse(changes()[1][1].body).activationToken).toBe('synthetic-fresh-activation')
   })
@@ -208,30 +209,31 @@ describe('AiBudgetSettings', () => {
   it('blocks on a failed read and refreshes without sending any mutation', async () => {
     readFailure = 503
     renderBudget()
-    await screen.findByText(/Current spending limits could not be read/)
+    await screen.findByText(/Current token limits could not be read/)
     expect(screen.getByRole('button', { name: 'Activate AI with these limits' })).toBeDisabled()
     readFailure = null
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh spending limits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh token limits' }))
     await loaded()
     expect(changes()).toHaveLength(0)
   })
 
   it('does not round invalid input and requires edits to be saved before activation', async () => {
     renderBudget(); const { daily } = await loaded()
-    fireEvent.change(daily, { target: { value: '0.0000001' } })
-    expect(screen.getByRole('alert')).toHaveTextContent('up to six decimal places')
+    fireEvent.change(daily, { target: { value: '1000.5' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number of tokens')
     const save = screen.getByRole('button', { name: 'Save limits and turn off' })
     expect(save).toBeDisabled(); fireEvent.submit(save.closest('form')!)
     expect(changes()).toHaveLength(0)
   })
 
-  it('shows all-date held liability separately from UTC settled totals with exact amounts', async () => {
-    view = { ...view, allDatesHeldMicroUsd: '18446744073709551614', dailySettledMicroUsd: '1', monthlySettledMicroUsd: '2000001' }
+  it('shows all-date held liability separately from UTC used totals with exact amounts', async () => {
+    view = { ...view, heldTokens: '18446744073709551614', dailyUsedTokens: '1', monthlyUsedTokens: '2000001' }
     renderBudget(); await loaded()
     expect(screen.getByText('Held across all dates')).toBeInTheDocument()
-    expect(screen.getByText('$18446744073709.551614')).toBeInTheDocument()
-    expect(screen.getByText('$0.000001')).toBeInTheDocument()
-    expect(screen.getByText('$2.000001')).toBeInTheDocument()
+    expect(screen.getByText('18,446,744,073,709,551,614 tokens')).toBeInTheDocument()
+    expect(screen.getByText('1 tokens')).toBeInTheDocument()
+    expect(screen.getByText('2,000,001 tokens')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/\$|USD|dollar/i)
   })
 
   it('ignores a same-tick stale revision when the cache changes before submit', async () => {
@@ -252,11 +254,11 @@ describe('AiBudgetSettings', () => {
     expect(within(settings).getByText(/Saving stores the key and keeps AI off without contacting the provider/)).toBeInTheDocument()
     expect(within(settings).queryByRole('option', { name: 'gemini' })).not.toBeInTheDocument()
     fireEvent.change(within(settings).getByLabelText('API key'), { target: { value: 'synthetic-key-for-ui' } })
-    const save = within(settings).getByRole('button', { name: 'Save key' })
+    const save = within(settings).getByRole('button', { name: 'Save settings' })
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
     await screen.findByText('synt…key')
-    expect(screen.getByText('Budget is off')).toBeInTheDocument()
+    expect(screen.getByText('Not activated')).toBeInTheDocument()
     expect(changes().map(call => path(call[0]))).toEqual(['/api/ai/settings'])
     expect(screen.queryByText('Available')).not.toBeInTheDocument()
   })
@@ -274,7 +276,7 @@ describe('AiBudgetSettings', () => {
   it('M1 does not label stored credentials Available after a failed budget read', async () => {
     readFailure = 503
     renderBudget(<SettingsPage />)
-    await screen.findByText(/Current spending limits could not be read/)
+    await screen.findByText(/Current token limits could not be read/)
     await screen.findByText('synt…key')
     expect(screen.queryByText('Available')).not.toBeInTheDocument()
     expect(changes()).toHaveLength(0)
@@ -284,12 +286,12 @@ describe('AiBudgetSettings', () => {
     view.state = 'READY'
     renderBudget(<SettingsPage />); await loaded()
     await screen.findByText('Available')
-    await screen.findByText('Budget is active')
+    await screen.findByText('Token limits active')
     readFailure = 503
     await act(async () => { await client.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }) })
-    await screen.findByText(/Current spending limits could not be read/)
+    await screen.findByText(/Current token limits could not be read/)
     expect(screen.queryByText('Available')).not.toBeInTheDocument()
-    expect(screen.queryByText('Budget is active')).not.toBeInTheDocument()
-    expect(screen.getByText('Budget status unconfirmed')).toBeInTheDocument()
+    expect(screen.queryByText('Token limits active')).not.toBeInTheDocument()
+    expect(screen.getByText('Token limit status unconfirmed')).toBeInTheDocument()
   })
 })

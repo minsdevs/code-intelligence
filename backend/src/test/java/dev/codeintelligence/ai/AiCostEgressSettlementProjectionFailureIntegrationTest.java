@@ -47,8 +47,8 @@ class AiCostEgressSettlementProjectionFailureIntegrationTest extends CostEgressH
         assertThat(journalRow.path("actualMicroUsd").stringValue()).isEqualTo(Long.toString(ACTUAL));
         Map<String, Object> row = requestRow(requestId);
         assertThat(row.get("status")).isIn("UNKNOWN_HELD", "DISPATCHED");
-        assertThat(row).containsEntry("reserved_micro_usd", RESERVATION).containsEntry("actual_micro_usd", null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertThat(row).containsEntry("reserved_micro_usd", reserved(plan)).containsEntry("actual_micro_usd", null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(aiOff()).isTrue();
         error(ask(fixture, plan), 409, "AI_REQUEST_PLAN_REQUIRED");
         assertThat(request("POST", route(fixture, "/request-plan"), defaultBody())
@@ -81,7 +81,7 @@ class AiCostEgressSettlementProjectionFailureIntegrationTest extends CostEgressH
             assertThat(reconciled.get("proof_sha256"))
                     .isEqualTo(journalRow(requestId).path("proofSha256").stringValue());
         } else {
-            assertThat(BigInteger.valueOf(pgLiability)).isGreaterThanOrEqualTo(BigInteger.valueOf(RESERVATION));
+            assertThat(BigInteger.valueOf(pgLiability)).isGreaterThanOrEqualTo(BigInteger.valueOf(reserved(plan)));
             assertThat(aiOff()).isTrue();
         }
         System.out.println("C13-33 observed reconciliation: activationStatus="

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  activateAiBudget, AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, dollarsToMicroUsd,
-  getAiBudget, microUsdToDollars, saveAiBudget, type AiBudgetLimits,
+  activateAiBudget, AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, formatTokens,
+  getAiBudget, parseTokens, saveAiBudget, type AiBudgetLimits,
 } from '../../api/aiBudget'
 import { ApiError } from '../../api/client'
 import { useT } from '../../lib/i18n'
@@ -28,7 +28,7 @@ export default function AiBudgetSettings({ disabled = false }: { disabled?: bool
           if (token === null) throw new Error('No pending activation approval.')
           return await activateAiBudget(action.expectedRevision, token)
         }
-        return await saveAiBudget({ expectedRevision: action.expectedRevision, dailyLimitMicroUsd: action.dailyLimitMicroUsd, monthlyLimitMicroUsd: action.monthlyLimitMicroUsd })
+        return await saveAiBudget({ expectedRevision: action.expectedRevision, dailyTokenLimit: action.dailyTokenLimit, monthlyTokenLimit: action.monthlyTokenLimit })
       } catch (error) {
         // One-use approval values and server detail do not belong in retained mutation errors.
         if (error instanceof ApiError) throw new ApiError(error.status, 'AI budget change could not be confirmed.')
@@ -57,14 +57,15 @@ export default function AiBudgetSettings({ disabled = false }: { disabled?: bool
   const budget = useQuery({ queryKey: AI_BUDGET_QUERY_KEY, queryFn: getAiBudget, enabled: !mutation.isPending && !disabled, retry: false })
   const view = budget.data
   const currentEdit = edit?.revision === view?.policyRevision ? edit : null
-  const daily = currentEdit?.daily ?? (view ? microUsdToDollars(view.dailyLimitMicroUsd) : '0')
-  const monthly = currentEdit?.monthly ?? (view ? microUsdToDollars(view.monthlyLimitMicroUsd) : '0')
-  const dailyMicro = dollarsToMicroUsd(daily)
-  const monthlyMicro = dollarsToMicroUsd(monthly)
-  const invalid = dailyMicro === null || monthlyMicro === null
-  const changed = dailyMicro !== view?.dailyLimitMicroUsd || monthlyMicro !== view?.monthlyLimitMicroUsd
+  const daily = currentEdit?.daily ?? (view ? formatTokens(view.dailyTokenLimit) : '0')
+  const monthly = currentEdit?.monthly ?? (view ? formatTokens(view.monthlyTokenLimit) : '0')
+  const dailyTokens = parseTokens(daily)
+  const monthlyTokens = parseTokens(monthly)
+  const invalid = dailyTokens === null || monthlyTokens === null
+  const changed = dailyTokens !== view?.dailyTokenLimit || monthlyTokens !== view?.monthlyTokenLimit
   const readConfirmed = !disabled && !mutation.isPending && budget.isSuccess && !budget.isFetching
   const unavailable = !readConfirmed || !view?.available
+  const limitsNotSet = view?.dailyTokenLimit === '0' || view?.monthlyTokenLimit === '0'
   const freshToken = view?.activationToken && !usedTokens.has(view.activationToken)
   const canActivate = !unavailable && !invalid && !changed && view?.state !== 'READY' && Boolean(freshToken)
   const failure = mutation.error ? t(mutation.error instanceof ApiError && mutation.error.status === 409
@@ -78,9 +79,9 @@ export default function AiBudgetSettings({ disabled = false }: { disabled?: bool
 
   function save(event: FormEvent) {
     event.preventDefault()
-    if (!currentRevision() || !view || dailyMicro === null || monthlyMicro === null) return
+    if (!currentRevision() || !view || dailyTokens === null || monthlyTokens === null) return
     busy.current = true
-    mutation.mutate({ action: 'save', expectedRevision: view.policyRevision, dailyLimitMicroUsd: dailyMicro, monthlyLimitMicroUsd: monthlyMicro })
+    mutation.mutate({ action: 'save', expectedRevision: view.policyRevision, dailyTokenLimit: dailyTokens, monthlyTokenLimit: monthlyTokens })
   }
 
   function activate() {
@@ -112,12 +113,11 @@ export default function AiBudgetSettings({ disabled = false }: { disabled?: bool
         <>
           <p className="mt-2 text-ink" role="status">{t(readConfirmed ? `budget.state.${view.state}` : 'budget.stateUnknown')}</p>
           {readConfirmed && view.state === 'RECOVERY_REQUIRED' && <p className="mt-1 text-ink-muted">{t('budget.recovery')}</p>}
-          {view.state !== 'READY' && !freshToken && <p className="mt-1 text-ink-muted">{t('budget.approvalUnavailable')}</p>}
+          {view.state !== 'READY' && !freshToken && <p className="mt-1 text-ink-muted">{t(limitsNotSet ? 'budget.limitsNotSet' : 'budget.approvalUnavailable')}</p>}
           <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-            <dt>{t('budget.dailySettled')}</dt><dd>${microUsdToDollars(view.dailySettledMicroUsd)}</dd>
-            <dt>{t('budget.monthlySettled')}</dt><dd>${microUsdToDollars(view.monthlySettledMicroUsd)}</dd>
-            <dt>{t('budget.held')}</dt><dd>${microUsdToDollars(view.allDatesHeldMicroUsd)}</dd>
-            <dt>{t('budget.models')}</dt><dd className="break-words font-mono">{view.supportedModels.join(', ') || '—'}</dd>
+            <dt>{t('budget.dailyUsed')}</dt><dd>{formatTokens(view.dailyUsedTokens)} {t('budget.tokens')}</dd>
+            <dt>{t('budget.monthlyUsed')}</dt><dd>{formatTokens(view.monthlyUsedTokens)} {t('budget.tokens')}</dd>
+            <dt>{t('budget.held')}</dt><dd>{formatTokens(view.heldTokens)} {t('budget.tokens')}</dd>
           </dl>
           <p className="mt-2 text-ink-muted">{t('budget.heldHint')}</p>
         </>
@@ -125,12 +125,12 @@ export default function AiBudgetSettings({ disabled = false }: { disabled?: bool
       <form onSubmit={save} className="mt-3" aria-busy={mutation.isPending}>
         <fieldset disabled={unavailable} className="space-y-3 border-0 p-0">
           <label className="block text-ink-muted">{t('budget.dailyLimit')}
-            <input type="text" inputMode="decimal" maxLength={21} value={daily}
+            <input type="text" inputMode="numeric" maxLength={25} value={daily}
               onChange={event => { if (view) setEdit({ revision: view.policyRevision, daily: event.target.value, monthly }) }}
               className="mt-1 w-full rounded border border-line bg-surface-2 px-2 py-1.5 font-mono text-ink" />
           </label>
           <label className="block text-ink-muted">{t('budget.monthlyLimit')}
-            <input type="text" inputMode="decimal" maxLength={21} value={monthly}
+            <input type="text" inputMode="numeric" maxLength={25} value={monthly}
               onChange={event => { if (view) setEdit({ revision: view.policyRevision, daily, monthly: event.target.value }) }}
               className="mt-1 w-full rounded border border-line bg-surface-2 px-2 py-1.5 font-mono text-ink" />
           </label>

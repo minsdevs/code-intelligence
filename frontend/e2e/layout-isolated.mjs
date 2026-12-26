@@ -82,12 +82,11 @@ const budget = {
   state: 'OFF',
   policyRevision: '0',
   activationToken: null,
-  dailyLimitMicroUsd: '0',
-  monthlyLimitMicroUsd: '0',
-  allDatesHeldMicroUsd: '0',
-  dailySettledMicroUsd: '0',
-  monthlySettledMicroUsd: '0',
-  supportedModels: [],
+  dailyTokenLimit: '0',
+  monthlyTokenLimit: '0',
+  heldTokens: '0',
+  dailyUsedTokens: '0',
+  monthlyUsedTokens: '0',
 }
 function mock(url) {
   const endpoint = url.pathname

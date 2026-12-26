@@ -93,7 +93,7 @@ class AiProviderEgressArchitectureTest {
                                 target -> target.getOwner().isEquivalentTo(OpenAIProvider.class)
                                         || target.getOwner().isEquivalentTo(GeminiProvider.class))))
                 .check(CLASSES);
-        for (String method : List.of("chat", "stream", "embed", "testConnection")) {
+        for (String method : List.of("chat", "stream", "embed", "testConnection", "models")) {
             ArchRuleDefinition.noClasses()
                     .that()
                     .doNotHaveFullyQualifiedName("dev.codeintelligence.ai.AiUsageService")
@@ -123,9 +123,13 @@ class AiProviderEgressArchitectureTest {
         });
         AIProviderFactory factory = new AIProviderConfig().aiProviderFactory(null, forbidden, null, main);
         for (String name : List.of("openai", "gemini", "anthropic")) {
-            AIProvider provider =
-                    factory.create(name, "sk-publicSyntheticArchitectureKey0123456789", AiDesktopGateway.MODEL);
+            String key = "sk-publicSyntheticArchitectureKey0123456789";
+            AIProvider provider = factory.create(name, key, "any-listed-model", AiGeneration.UNSAVED);
             assertThat(provider.enabled()).isEqualTo("openai".equals(name));
+            // Without a chosen model the connection stays unusable: nothing fills one in.
+            assertThat(factory.create(name, key, "", AiGeneration.UNSAVED).enabled())
+                    .isFalse();
+            assertThatThrownBy(provider::models).isInstanceOf(RuntimeException.class);
             assertThatThrownBy(provider::testConnection).isInstanceOf(AiRequestPlanRequiredException.class);
             assertThatThrownBy(() -> provider.chat(new AIProvider.ChatRequest("s", "u", true)))
                     .isInstanceOf(AiRequestPlanRequiredException.class);

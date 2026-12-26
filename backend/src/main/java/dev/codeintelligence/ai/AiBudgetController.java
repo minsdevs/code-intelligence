@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 public final class AiBudgetController {
-    public record Limits(String expectedRevision, String dailyLimitMicroUsd, String monthlyLimitMicroUsd) {}
+    public record Limits(String expectedRevision, String dailyTokenLimit, String monthlyTokenLimit) {}
 
     public record Activation(String expectedRevision, String activationToken) {
         @Override
@@ -29,15 +29,15 @@ public final class AiBudgetController {
     @PutMapping("/api/ai/budget")
     public AiDesktopGateway.Budget configure(
             @AuthenticationPrincipal AuthenticatedUser user, @RequestBody Limits body) {
-        if (body == null) throw new InvalidAiSettingsException("Specify daily and monthly limits.");
+        if (body == null) throw new InvalidAiSettingsException("Specify daily and monthly token limits.");
         return gateway.configure(
-                user.userId(), body.expectedRevision(), body.dailyLimitMicroUsd(), body.monthlyLimitMicroUsd());
+                user.userId(), body.expectedRevision(), body.dailyTokenLimit(), body.monthlyTokenLimit());
     }
 
     @PostMapping("/api/ai/budget/activate")
     public AiDesktopGateway.Budget activate(
             @AuthenticationPrincipal AuthenticatedUser user, @RequestBody Activation body) {
-        if (body == null) throw new InvalidAiSettingsException("Review the current budget before enabling AI.");
+        if (body == null) throw new InvalidAiSettingsException("Review the current token limits before enabling AI.");
         return gateway.activate(user.userId(), body.expectedRevision(), body.activationToken());
     }
 }

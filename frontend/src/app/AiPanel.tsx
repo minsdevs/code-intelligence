@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { askAiStream, getAiStatus, parseEvidenceRef } from '../api/ai'
 import { previewAiContext } from '../api/aiPreview'
 import { createAiRequestPlan } from '../api/aiRequestPlan'
-import { AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, budgetAllowsRequests, getAiBudget, microUsdToDollars, type AiBudgetView } from '../api/aiBudget'
+import { AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, budgetAllowsRequests, formatTokens, getAiBudget, type AiBudgetView } from '../api/aiBudget'
 import { ApiError } from '../api/client'
 import type { AiAlternative, AiAskBody, AiAskResponse, AiClaim, AiPreviewResponse, AiRequestPlanResponse, AiStatus } from '../api/types'
 import { projectIdFromPath, workspaceViewFromPath } from '../lib/projectId'
@@ -36,14 +36,22 @@ function hasPlanExpired(plan: AiRequestPlanResponse): boolean {
 }
 
 function planExpiry(plan: AiRequestPlanResponse): number {
-  return Math.min(Date.parse(plan.expiresAt), plan.cost ? Date.parse(plan.cost.validUntil) : Infinity)
+  return Math.min(Date.parse(plan.expiresAt), plan.tokens ? Date.parse(plan.tokens.validUntil) : Infinity)
 }
 
 function matchesBudget(plan: PlannedRequest, scope: BudgetScope, budget: AiBudgetView | undefined, ready: boolean, desktop: boolean): boolean {
-  if (plan.response.costStatus === 'UNAVAILABLE') return ready && !desktop && budget?.available === false
-  const cost = plan.response.cost
-  return Boolean(cost && plan.budgetScope === scope && ready && budget?.available && budget.state === 'READY'
-    && budget.policyRevision === cost.policyRevision && budget.supportedModels.includes(plan.response.model))
+  if (plan.response.tokenStatus === 'UNAVAILABLE') return ready && !desktop && budget?.available === false
+  const tokens = plan.response.tokens
+  return Boolean(tokens && plan.budgetScope === scope && ready && budget?.available && budget.state === 'READY'
+    && budget.policyRevision === tokens.policyRevision)
+}
+
+const REJECTION_REASONS = ['REASONING_EFFORT', 'OUTPUT_LIMIT', 'INPUT_TOO_LONG', 'MODEL', 'KEY', 'RATE_LIMIT', 'OUTPUT_EXHAUSTED']
+
+function askFailureMessage(error: unknown, t: (key: string) => string): string {
+  if (!(error instanceof ApiError) || error.code === 'AI_REQUEST_OUTCOME_UNKNOWN') return t('ai.outcomeUnknown')
+  if (error.code !== 'AI_PROVIDER_REJECTED') return error.message
+  return t(`ai.rejected.${error.reason && REJECTION_REASONS.includes(error.reason) ? error.reason : 'OTHER'}`)
 }
 
 function matchesLiveSelection(body: AiAskBody): boolean {
@@ -101,7 +109,7 @@ export default function AiPanel() {
   })
   const budgetScopeJson = JSON.stringify({
     available: budgetQuery.data?.available, state: budgetQuery.data?.state,
-    revision: budgetQuery.data?.policyRevision, models: budgetQuery.data?.supportedModels, failed: budgetQuery.isError,
+    revision: budgetQuery.data?.policyRevision, failed: budgetQuery.isError,
   })
   const [budgetScope, setBudgetScope] = useState<BudgetScope>(() => ({ serialized: budgetScopeJson }))
   if (budgetScope.serialized !== budgetScopeJson) setBudgetScope({ serialized: budgetScopeJson })
@@ -195,7 +203,7 @@ export default function AiPanel() {
   const latestPreviewScope = useRef(previewScope)
   useLayoutEffect(() => {
     latestBudgetScope.current = budgetScope
-    if (readyPlan.current?.response.costStatus === 'AVAILABLE' && readyPlan.current.budgetScope !== budgetScope) readyPlan.current = null
+    if (readyPlan.current?.response.tokenStatus === 'AVAILABLE' && readyPlan.current.budgetScope !== budgetScope) readyPlan.current = null
   }, [budgetScope])
   useLayoutEffect(() => {
     latestDraft.current = draft
@@ -386,10 +394,7 @@ export default function AiPanel() {
         patchLast({ response })
       }
     } catch (error) {
-      const message = error instanceof ApiError && error.code === 'AI_REQUEST_OUTCOME_UNKNOWN'
-        ? t('ai.outcomeUnknown')
-        : error instanceof ApiError ? error.message : t('ai.outcomeUnknown')
-      if (mounted.current) patchLast({ error: message })
+      if (mounted.current) patchLast({ error: askFailureMessage(error, t) })
     } finally {
       if (requestWork.current === work) requestWork.current = null
       if (mounted.current) setSending(false)
@@ -630,20 +635,20 @@ export default function AiPanel() {
                   <dt>{t('ai.planSnapshot')}</dt><dd>{currentPlan.response.snapshotId}</dd>
                   <dt>{t('ai.planExpires')}</dt><dd>{currentPlan.response.expiresAt}</dd>
                 </dl>
-                {currentPlan.response.costStatus === 'AVAILABLE' && currentPlan.response.cost ? (
+                {currentPlan.response.tokenStatus === 'AVAILABLE' && currentPlan.response.tokens ? (
                   <div className="mt-3 rounded border border-line p-2">
-                    <p className="font-semibold">{t('ai.costMaximum')}: ${microUsdToDollars(currentPlan.response.cost.reservedMicroUsd)}</p>
-                    <p className="mt-1 text-ink-muted">{t('ai.costBoundHint')}</p>
+                    <p className="font-semibold">{t('ai.tokenMaximum')}: {formatTokens(currentPlan.response.tokens.reservedTokens)} {t('budget.tokens')}</p>
+                    <p className="mt-1 text-ink-muted">{t('ai.tokenBoundHint')}</p>
                     <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-words">
-                      <dt>{t('ai.costInputBound')}</dt><dd>{currentPlan.response.cost.inputTokenUpperBound}</dd>
-                      <dt>{t('ai.costOutputMax')}</dt><dd>{currentPlan.response.cost.outputTokenMax}</dd>
-                      <dt>{t('ai.costPriceVersion')}</dt><dd>{currentPlan.response.cost.priceVersion}</dd>
-                      <dt>{t('ai.costValidUntil')}</dt><dd>{currentPlan.response.cost.validUntil}</dd>
-                      <dt>{t('ai.costPolicyRevision')}</dt><dd>{currentPlan.response.cost.policyRevision}</dd>
+                      <dt>{t('ai.tokenInputBound')}</dt><dd>{formatTokens(currentPlan.response.tokens.inputTokenUpperBound)}</dd>
+                      <dt>{t('ai.tokenOutputMax')}</dt><dd>{formatTokens(currentPlan.response.tokens.outputTokenMax)}</dd>
+                      <dt>{t('settings.reasoningEffort')}</dt><dd>{currentPlan.response.tokens.reasoningEffort ?? t('settings.reasoningDefault')}</dd>
+                      <dt>{t('ai.tokenValidUntil')}</dt><dd>{currentPlan.response.tokens.validUntil}</dd>
+                      <dt>{t('ai.tokenPolicyRevision')}</dt><dd>{currentPlan.response.tokens.policyRevision}</dd>
                     </dl>
                   </div>
-                ) : <p className="mt-2 text-warn">{t('ai.costUnavailable')}</p>}
-                {!budgetConfirmed && <p className="mt-2 text-danger" role="alert">{t('ai.costBudgetUnavailable')}</p>}
+                ) : <p className="mt-2 text-warn">{t('ai.tokenUnavailable')}</p>}
+                {!budgetConfirmed && <p className="mt-2 text-danger" role="alert">{t('ai.tokenBudgetUnavailable')}</p>}
                 <h3 className="mt-3 font-medium">{t('ai.planContext')}</h3>
                 <ul className="mt-1 space-y-2 break-words">
                   {currentPlan.response.contextItems.map((item, index) => (
@@ -711,7 +716,6 @@ export default function AiPanel() {
               <div className="mt-1 space-y-0.5 text-ink-muted">
                 <p>Provider: {preview.provider} / {preview.model}</p>
                 <p>Input tokens: ~{preview.estimatedInputTokens.toLocaleString()} · Output: ~{preview.estimatedOutputTokens.toLocaleString()}</p>
-                <p>Est. cost: ${preview.estimatedCostUsd.toFixed(5)}</p>
                 <p>Masked secrets: {preview.maskedSecrets} · Files: {preview.fileRefs.length}</p>
                 <button
                   type="button"
