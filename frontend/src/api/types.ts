@@ -592,14 +592,15 @@ export type AiRequestPlanResponse = {
   systemPrompt: string
   userPrompt: string
   payloadSha256: string
-  costStatus: 'UNAVAILABLE' | 'AVAILABLE'
-  cost?: {
-    reservedMicroUsd: string
+  tokenStatus: 'UNAVAILABLE' | 'AVAILABLE'
+  tokens?: {
+    reservedTokens: string
     inputTokenUpperBound: string
     outputTokenMax: string
-    priceVersion: string
-    validUntil: string
     policyRevision: string
+    /** Null sends no value and leaves the choice to the model. */
+    reasoningEffort: string | null
+    validUntil: string
   } | null
 }
 
@@ -847,7 +848,6 @@ export type AiPreviewResponse = {
   totalChars: number
   estimatedInputTokens: number
   estimatedOutputTokens: number
-  estimatedCostUsd: number
   provider: string
   model: string
   maskedSecrets: number

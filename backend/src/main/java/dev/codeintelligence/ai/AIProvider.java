@@ -14,6 +14,16 @@ public interface AIProvider {
 
     void testConnection();
 
+    /** Reasoning effort and output cap applied to every chat request. */
+    default AiGeneration generation() {
+        return AiGeneration.UNSAVED;
+    }
+
+    /** User-requested model list. It sends the key only; the desktop product lists through main instead. */
+    default List<Model> models() {
+        throw new AiRequestPlanRequiredException();
+    }
+
     ChatResponse chat(ChatRequest request);
 
     void stream(ChatRequest request, TokenConsumer consumer);
@@ -24,6 +34,9 @@ public interface AIProvider {
     interface TokenConsumer {
         void accept(String token);
     }
+
+    /** {@code shutdownDate} is the provider's announced ISO date, or null when it announced none. */
+    record Model(String id, String shutdownDate) {}
 
     record ChatRequest(String system, String user, boolean jsonMode) {}
 

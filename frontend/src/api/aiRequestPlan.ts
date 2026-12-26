@@ -1,5 +1,6 @@
 import { ApiError, apiSend } from './client'
 import { isBudgetInteger } from './aiBudget'
+import { isReasoningEffort } from './aiSettings'
 import type { AiAskBody, AiRequestPlanResponse } from './types'
 
 export async function createAiRequestPlan(
@@ -18,7 +19,7 @@ export async function createAiRequestPlan(
     || typeof plan.provider !== 'string' || !plan.provider || typeof plan.model !== 'string' || !plan.model
     || typeof plan.intent !== 'string' || typeof plan.systemPrompt !== 'string' || typeof plan.userPrompt !== 'string'
     || typeof plan.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(plan.payloadSha256)
-    || !validCost(plan) || !strings(plan.fileRefs) || !Array.isArray(plan.contextItems)
+    || !validTokens(plan) || !strings(plan.fileRefs) || !Array.isArray(plan.contextItems)
     || !plan.contextItems.every(item => item && typeof item.id === 'string' && typeof item.type === 'string'
       && typeof item.label === 'string' && Number.isSafeInteger(item.charCount) && item.charCount >= 0
       && typeof item.masked === 'boolean' && strings(item.fileRefs))) {
@@ -27,14 +28,15 @@ export async function createAiRequestPlan(
   return plan
 }
 
-function validCost(plan: AiRequestPlanResponse): boolean {
-  if (plan.costStatus === 'UNAVAILABLE') return plan.cost == null
-  if (plan.costStatus !== 'AVAILABLE' || !plan.cost) return false
-  const cost = plan.cost
-  return isBudgetInteger(cost.reservedMicroUsd) && isBudgetInteger(cost.inputTokenUpperBound)
-    && isBudgetInteger(cost.outputTokenMax) && isBudgetInteger(cost.policyRevision)
-    && typeof cost.priceVersion === 'string' && cost.priceVersion.length > 0 && cost.priceVersion.length <= 200
-    && isInstant(cost.validUntil)
+function validTokens(plan: AiRequestPlanResponse): boolean {
+  if (plan.tokenStatus === 'UNAVAILABLE') return plan.tokens == null
+  if (plan.tokenStatus !== 'AVAILABLE' || !plan.tokens) return false
+  const tokens = plan.tokens
+  return isBudgetInteger(tokens.reservedTokens) && isBudgetInteger(tokens.inputTokenUpperBound)
+    && isBudgetInteger(tokens.outputTokenMax) && isBudgetInteger(tokens.policyRevision)
+    && BigInt(tokens.reservedTokens) === BigInt(tokens.inputTokenUpperBound) + BigInt(tokens.outputTokenMax)
+    && (tokens.reasoningEffort === null || isReasoningEffort(tokens.reasoningEffort))
+    && isInstant(tokens.validUntil)
 }
 
 function isInstant(value: unknown): value is string {

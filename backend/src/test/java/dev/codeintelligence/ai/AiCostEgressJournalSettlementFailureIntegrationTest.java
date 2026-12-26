@@ -29,9 +29,9 @@ class AiCostEgressJournalSettlementFailureIntegrationTest extends CostEgressHarn
         onlyDurablyIntendedEvent(plan);
         Map<String, Object> row = requestRow(plan);
         assertThat(row.get("status")).isIn("UNKNOWN_HELD", "DISPATCHED");
-        assertThat(row).containsEntry("reserved_micro_usd", RESERVATION).containsEntry("actual_micro_usd", null);
+        assertThat(row).containsEntry("reserved_micro_usd", reserved(plan)).containsEntry("actual_micro_usd", null);
         assertThat(messageCount(fixture)).isZero();
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(money().dailySettled()).isEqualTo(before.dailySettled());
         assertThat(aiOff()).isTrue();
 
@@ -42,7 +42,7 @@ class AiCostEgressJournalSettlementFailureIntegrationTest extends CostEgressHarn
                 .isGreaterThanOrEqualTo(400);
         assertThat(runtime.events()).hasSize(1);
         assertThat(requestRow(plan))
-                .containsEntry("reserved_micro_usd", RESERVATION)
+                .containsEntry("reserved_micro_usd", reserved(plan))
                 .containsEntry("actual_micro_usd", null);
     }
 }

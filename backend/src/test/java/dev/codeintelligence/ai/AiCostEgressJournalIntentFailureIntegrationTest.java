@@ -29,10 +29,10 @@ class AiCostEgressJournalIntentFailureIntegrationTest extends CostEgressHarness 
         assertThat(runtime.events()).isEmpty();
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION)
+                .containsEntry("reserved_micro_usd", reserved(plan))
                 .containsEntry("actual_micro_usd", null);
         assertThat(evidenceCount(plan)).isZero();
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(aiOff()).isTrue();
 
         // Fail closed: neither a new plan nor reactivation can reach the provider in this process.
@@ -56,7 +56,7 @@ class AiCostEgressJournalIntentFailureIntegrationTest extends CostEgressHarness 
                 .allMatch(code -> code >= 400);
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION);
+                .containsEntry("reserved_micro_usd", reserved(plan));
         assertThat(runtime.events()).isEmpty();
     }
 }

@@ -2,8 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { PERSONAL, packagedVariant, providerResponse, sourceText, startFakeProvider } = require('../cost-egress-packaged-ask.cjs');
-const { SUPPORTED_MODEL } = require('../../../desktop/src/ai-model-contracts.cjs');
+const { MODEL, PERSONAL, packagedVariant, providerResponse, sourceText, startFakeProvider } = require('../cost-egress-packaged-ask.cjs');
 
 const asarWith = metadata => ({ extractFile: (_file, name) => { assert.equal(name, 'package.json'); return Buffer.from(JSON.stringify(metadata)); } });
 
@@ -20,7 +19,7 @@ test('only a validation candidate carrying the loopback origin can run the packa
 test('the fixture source carries every personal-data sentinel and the provider answer settles a known amount', () => {
   for (const value of PERSONAL) assert.ok(sourceText().includes(value), value);
   const answer = JSON.parse(providerResponse(1));
-  assert.equal(answer.model, SUPPORTED_MODEL);
+  assert.equal(answer.model, MODEL);
   assert.deepEqual(answer.usage, { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, prompt_tokens_details: { cached_tokens: 40 } });
 });
 
@@ -36,7 +35,7 @@ test('the fake provider records each request and answers with JSON on loopback o
       });
       request.on('error', reject); request.end('{"messages":[]}');
     });
-    assert.equal(body.status, 200); assert.equal(body.id, 'packaged-1'); assert.equal(JSON.parse(body.text).model, SUPPORTED_MODEL);
+    assert.equal(body.status, 200); assert.equal(body.id, 'packaged-1'); assert.equal(JSON.parse(body.text).model, MODEL);
     assert.equal(provider.requests.length, 1);
     // A non-provider probe of the port is answered 404 and never counted as a provider request.
     const stray = await new Promise((resolve, reject) => {

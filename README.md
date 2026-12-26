@@ -176,7 +176,7 @@ docs/               Product plan, audits, release runbooks
 - **AI is optional.** Static analysis, graph exploration, history and search work without a provider.
 - **Bring your own key.** Keys saved in Settings are encrypted per owner and never returned in plaintext.
   The key owner pays the provider; no hosted AI allowance is included.
-- **You approve what is sent.** The desktop app uses daily/monthly USD limits (default zero) and a
+- **You approve what is sent.** The desktop app uses daily/monthly token limits (default zero) and a
   one-time approval for each question's exact masked context.
 - **Local by default.** Repository metadata and analysis stay in the local backend and database,
   which binds to loopback. Secrets are masked before AI context is built, but treat any provider
@@ -218,8 +218,8 @@ The detailed table, candidate history and release sequence are in [project statu
 - **Database or Redis connection errors** — run `docker compose up -d` and check `docker compose ps` before starting the backend.
 - **TypeScript features are unavailable** — start `ts-analyzer` and set `TS_ANALYZER_BASE_URL=http://127.0.0.1:3040`.
   Python/Go/Vue/Svelte parsing also needs `tree-analyzer` and its base URL.
-- **Desktop AI is disabled** — save a supported key in Settings, set the spending limits (default zero) and
-  activate the budget. Each request still needs its own approval; saving a key alone does not enable requests.
+- **Desktop AI is disabled** — save a key in Settings, load the model list and pick a model, set the
+  token limits (default zero) and activate them. Each request still needs its own approval; saving a key alone does not enable requests.
   Desktop never falls back to an environment key — check the availability reason shown in the app.
 - **AI requests fail after enabling a key** — check the selected model, provider quota, outbound network policy
   and the provider's current API terms.

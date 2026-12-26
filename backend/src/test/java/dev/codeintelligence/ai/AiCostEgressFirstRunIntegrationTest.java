@@ -26,9 +26,9 @@ class AiCostEgressFirstRunIntegrationTest extends CostEgressHarness {
         System.out.println("C13-34 observed first-run budget state=" + budget.get("state"));
         assertThat(budget)
                 .containsEntry("available", true)
-                .containsEntry("dailyLimitMicroUsd", "0")
-                .containsEntry("monthlyLimitMicroUsd", "0")
-                .containsEntry("allDatesHeldMicroUsd", "0")
+                .containsEntry("dailyTokenLimit", "0")
+                .containsEntry("monthlyTokenLimit", "0")
+                .containsEntry("heldTokens", "0")
                 .containsEntry("activationToken", null);
         assertThat(aiOff()).isTrue();
         assertThat(request("GET", "/api/ai/settings", null).body()).isIn("", "null");
@@ -47,7 +47,7 @@ class AiCostEgressFirstRunIntegrationTest extends CostEgressHarness {
         saveSyntheticKey();
         budget = success(request("GET", "/api/ai/budget", null));
         assertThat(budget.get("state")).isIn("OFF", "RECOVERY_REQUIRED");
-        assertThat(budget).containsEntry("activationToken", null).containsEntry("dailyLimitMicroUsd", "0");
+        assertThat(budget).containsEntry("activationToken", null).containsEntry("dailyTokenLimit", "0");
         error(
                 request(
                         "POST",

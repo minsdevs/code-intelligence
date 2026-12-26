@@ -1,5 +1,7 @@
 package dev.codeintelligence.ai;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -10,7 +12,13 @@ public class AiPreferenceStore {
     public record Preference(String provider, String model, String state, long revision) {}
 
     record ActiveCredential(
-            String provider, String model, long revision, int keyVersion, byte[] nonce, String encryptedKey) {
+            String provider,
+            String model,
+            AiGeneration generation,
+            long revision,
+            int keyVersion,
+            byte[] nonce,
+            String encryptedKey) {
         @Override
         public String toString() {
             return "ActiveCredential[redacted]";
@@ -38,8 +46,10 @@ public class AiPreferenceStore {
     Optional<ActiveCredential> activeCredential(long userId) {
         // One SQL snapshot ties revision to the exact credential instead of mixing separate reads.
         return jdbc.sql("""
-                select p.provider, p.model, p.revision, s.key_version, s.nonce, s.encrypted_key
+                select p.provider, p.model, p.revision, s.key_version, s.nonce, s.encrypted_key,
+                    g.reasoning_effort, g.max_output_tokens
                 from user_ai_preferences p join user_ai_settings s on s.user_id=p.user_id
+                    left join user_ai_generation_settings g on g.user_id=p.user_id
                 where p.user_id=:user and p.connection_state='ENABLED'
                   and p.provider=s.provider and p.model is not distinct from s.model
                 """)
@@ -47,11 +57,42 @@ public class AiPreferenceStore {
                 .query((rs, row) -> new ActiveCredential(
                         rs.getString("provider"),
                         rs.getString("model"),
+                        generation(rs),
                         rs.getLong("revision"),
                         rs.getInt("key_version"),
                         rs.getBytes("nonce"),
                         rs.getString("encrypted_key")))
                 .optional();
+    }
+
+    AiGeneration generation(long userId) {
+        return jdbc.sql(
+                        "select reasoning_effort, max_output_tokens from user_ai_generation_settings where user_id=:user")
+                .param("user", userId)
+                .query((rs, row) -> generation(rs))
+                .optional()
+                .orElse(AiGeneration.UNSAVED);
+    }
+
+    private static AiGeneration generation(ResultSet rs) throws SQLException {
+        int maxOutputTokens = rs.getInt("max_output_tokens");
+        return rs.wasNull()
+                ? AiGeneration.UNSAVED
+                : new AiGeneration(rs.getString("reasoning_effort"), maxOutputTokens);
+    }
+
+    /** Part of the same save transaction as {@link #enable}, whose revision invalidates older plans. */
+    void saveGeneration(long userId, AiGeneration generation) {
+        jdbc.sql("""
+                insert into user_ai_generation_settings (user_id, reasoning_effort, max_output_tokens)
+                values (:user, :effort, :output)
+                on conflict (user_id) do update
+                set reasoning_effort=excluded.reasoning_effort, max_output_tokens=excluded.max_output_tokens
+                """)
+                .param("user", userId)
+                .param("effort", generation.reasoningEffort())
+                .param("output", generation.maxOutputTokens())
+                .update();
     }
 
     long beginSave(long userId) {

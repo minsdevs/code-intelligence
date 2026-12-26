@@ -109,17 +109,6 @@ class AiPreviewServiceTest {
     }
 
     @Test
-    void costEstimationMath() {
-        // OpenAI: input=$0.15/1M, output=$0.60/1M
-        double openaiCost = service.estimateCost("openai", 1000, 300);
-        assertThat(openaiCost).isCloseTo(0.000150 + 0.000180, org.assertj.core.api.Assertions.within(0.000001));
-
-        // Gemini: input=$0.075/1M, output=$0.30/1M
-        double geminiCost = service.estimateCost("gemini", 1000, 300);
-        assertThat(geminiCost).isCloseTo(0.000075 + 0.000090, org.assertj.core.api.Assertions.within(0.000001));
-    }
-
-    @Test
     void countsRedactedSecrets() {
         int count = service.countRedacted("password: [REDACTED] and token: [REDACTED]");
         assertThat(count).isEqualTo(2);

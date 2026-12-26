@@ -30,12 +30,11 @@ require.cache[egressPath].exports = Object.freeze({ ...realEgress,
 
 const { createAiEgressPostgres } = require('../../src/ai-egress-postgres.cjs');
 const { openDesktopAiGateway } = require('../../src/ai-desktop-gateway.cjs');
-const { contractCatalog, SUPPORTED_MODEL } = require('../../src/ai-model-contracts.cjs');
+const { contractCatalog } = require('../../src/ai-model-contracts.cjs');
 const { createSourceVault } = require('../../src/source-vault.cjs');
 const { createSourceBroker } = require('../../src/source-broker.cjs');
 
 const PUBLIC_SYNTHETIC_KEY = 'sk-publicSyntheticDesktopCostKey0123456789';
-const DAY = 24 * 60 * 60 * 1000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let lifecycle, adapter, root, sourceVault, sourceBroker, authority, providerServer, stopping = false;
 
@@ -74,25 +73,31 @@ function catalog(input) {
   const contract = contractCatalog(input);
   const mode = controlSync().catalog;
   if (!contract || mode === undefined || mode === 'production') return contract;
-  if (mode === 'stale') return Object.freeze({ ...contract, verifiedAtEpochMs: Date.now() - 30 * DAY - 60000 });
-  if (mode === 'changed-price') return Object.freeze({ ...contract,
-    rates: Object.freeze({ ...contract.rates, outputMicroUsdPerMillion: String(BigInt(contract.rates.outputMicroUsdPerMillion) + 1n) }) });
-  return null;
+  if (mode === 'changed-contract') return Object.freeze({ ...contract, costContractSha256: 'c'.repeat(64) });
+  return null; // 'unavailable'
 }
 
-function providerResponse(mode, requestId) {
+function providerResponse(mode, requestId, model) {
   const usage = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, prompt_tokens_details: { cached_tokens: 40 } };
   if (mode === 'overbill') Object.assign(usage, { prompt_tokens: 128000, completion_tokens: 16384, total_tokens: 144384,
     prompt_tokens_details: { cached_tokens: 0 } });
-  const response = { id: `chatcmpl-fixture-${requestId}`, model: SUPPORTED_MODEL, service_tier: 'default',
+  const response = { id: `chatcmpl-fixture-${requestId}`, model, service_tier: 'default',
     choices: [{ message: { role: 'assistant', content: JSON.stringify({ explanation: 'Synthetic desktop answer',
       claims: [{ text: 'The approved file contains the fixture.', confidence: 'HIGH', evidence: [] }],
       alternatives: [] }) }, finish_reason: 'stop' }], usage };
   if (mode === 'no-usage') delete response.usage;
-  if (mode === 'invalid-usage') delete response.usage.prompt_tokens_details;
+  if (mode === 'invalid-usage') usage.prompt_tokens = '100';
   if (mode === 'reasoning-usage') usage.completion_tokens_details = { reasoning_tokens: 10 };
   if (mode === 'total-mismatch') usage.total_tokens = 151;
-  if (mode === 'wrong-model') response.model = 'gpt-4o-2024-08-06';
+  // An alias answers with the name of its current snapshot.
+  if (mode === 'snapshot-model') response.model = `${model}-2026-12-01`;
+  if (mode === 'output-exhausted') Object.assign(response.choices[0], { message: { role: 'assistant', content: '' }, finish_reason: 'length' });
+  // Structured refusals carry no usage: the provider generated nothing.
+  const refusal = { 'reject-effort': [400, { message: 'synthetic provider error', param: 'reasoning_effort', code: 'unsupported_value' }],
+    'reject-model': [404, { message: 'synthetic provider error', param: null, code: 'model_not_found' }],
+    'reject-key': [401, { message: 'synthetic provider error', param: null, code: 'invalid_api_key' }],
+    'reject-rate': [429, { message: 'synthetic provider error', param: null, code: 'rate_limit_exceeded' }] }[mode];
+  if (refusal) return { statusCode: refusal[0], providerRequestId: `fixture-${requestId}`, body: Buffer.from(JSON.stringify({ error: refusal[1] })) };
   if (mode === 'status-500' || mode === 'status-429') {
     return { statusCode: mode === 'status-500' ? 500 : 429, providerRequestId: `fixture-${requestId}`,
       body: Buffer.from(JSON.stringify({ error: { message: 'synthetic provider error' }, usage })) };
@@ -133,7 +138,7 @@ async function transport(request) {
   }
   if (mode === 'throw-before-send') throw new Error('AI provider response unavailable');
   if (mode === 'throw-after-send') { await sleep(20); throw new Error('AI provider response unavailable'); }
-  return providerResponse(mode, request.requestId);
+  return providerResponse(mode, request.requestId, JSON.parse(request.body.toString('utf8')).model);
 }
 
 // PK-08 seam-free mode: a real loopback HTTP fake provider behind the production transport composition
@@ -161,7 +166,9 @@ async function startHttpProvider() {
         credentialMatched: incoming.headers.authorization === `Bearer ${PUBLIC_SYNTHETIC_KEY}`,
         bodyBase64: body.toString('base64'), wireSha256: crypto.createHash('sha256').update(body).digest('hex') })
         .then(() => {
-          const answer = providerResponse('success', `http-${count}`);
+          let model;
+          try { model = JSON.parse(body.toString('utf8')).model; } catch { /* A probe without a JSON body still gets an answer. */ }
+          const answer = providerResponse('success', `http-${count}`, model);
           response.writeHead(answer.statusCode, { 'Content-Type': 'application/json', 'x-request-id': answer.providerRequestId });
           response.end(answer.body);
         }, () => { response.destroy(); });

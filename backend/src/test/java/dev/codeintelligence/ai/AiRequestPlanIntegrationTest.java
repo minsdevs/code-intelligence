@@ -150,12 +150,13 @@ class AiRequestPlanIntegrationTest {
                         anyString(),
                         anyString(),
                         any(),
+                        any(),
                         any());
 
         for (int attempt = 0; attempt < 40; attempt++) {
             Map<String, Object> failure = post(fixture, "/request-plan", body(), HttpStatus.SERVICE_UNAVAILABLE);
             assertThat(failure).containsEntry("code", "DESKTOP_AI_SAFETY_UNAVAILABLE");
-            assertThat(failure).doesNotContainKeys("requestPlanToken", "cost");
+            assertThat(failure).doesNotContainKeys("requestPlanToken", "tokens");
         }
         verify(desktopGateway, times(40))
                 .quote(
@@ -168,12 +169,13 @@ class AiRequestPlanIntegrationTest {
                         anyString(),
                         anyString(),
                         any(),
+                        any(),
                         any());
 
         doReturn(false).when(desktopGateway).enabled();
         Map<String, Object> recovered = prepare(fixture, body());
         assertThat(recovered.get("requestPlanToken")).asString().matches("[0-9a-f]{64}");
-        assertThat(recovered).containsEntry("costStatus", "UNAVAILABLE");
+        assertThat(recovered).containsEntry("tokenStatus", "UNAVAILABLE");
         assertNoProviderCalls();
         verify(mainGateway, never()).exchange(anyString(), any());
         assertNoAiWrites(fixture);
@@ -194,7 +196,7 @@ class AiRequestPlanIntegrationTest {
                 .containsEntry("provider", "mock")
                 .containsEntry("model", "mock-chat")
                 .containsEntry("intent", "EXPLAIN")
-                .containsEntry("costStatus", "UNAVAILABLE");
+                .containsEntry("tokenStatus", "UNAVAILABLE");
         assertThat(plan.get("payloadSha256")).asString().matches("[0-9a-f]{64}");
         assertThat(plan.get("systemPrompt")).asString().isNotBlank();
         assertThat(plan.get("userPrompt")).asString().contains("SOURCE:", "approved-source");
@@ -528,7 +530,7 @@ class AiRequestPlanIntegrationTest {
             request.put("conversationId", conversationId);
             Map<String, Object> rejected = post(owned, "/request-plan", request, HttpStatus.NOT_FOUND);
             assertThat(rejected).containsEntry("detail", "Conversation not found.");
-            assertThat(rejected).doesNotContainKeys("requestPlanToken", "cost");
+            assertThat(rejected).doesNotContainKeys("requestPlanToken", "tokens");
         }
 
         assertNoProviderCalls();

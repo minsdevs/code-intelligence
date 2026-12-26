@@ -71,10 +71,9 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
     }
 
     @Test
-    @DisplayName("C13-01 settled request: one send after durable intent, exact 42/22472 microUSD")
+    @DisplayName("C13-01 settled request: one send after durable intent, exact 150 token use")
     void c13_01_settledRequestIsSentOnceAfterDurableIntentAndSettledExactly() throws Exception {
         Map<String, Object> plan = prepare(fixture);
-        assertThat(((Map<?, ?>) plan.get("cost")).get("reservedMicroUsd")).isEqualTo(Long.toString(RESERVATION));
         assertThat(eventsFor(plan)).isEmpty();
         assertThat(requestCount(plan)).isZero();
 
@@ -83,8 +82,9 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         Map<String, Object> event = onlyDurablyIntendedEvent(plan);
         byte[] wire = Base64.getDecoder().decode((String) event.get("bodyBase64"));
         assertThat(event.get("wireSha256")).isEqualTo(sha(wire));
+        assertThat(reserved(plan)).isEqualTo(wire.length + FRAMING_TOKENS + MAX_OUTPUT_TOKENS);
         assertThat(requestRow(plan)).containsEntry("wire_body_sha256", sha(wire));
-        assertObligation((String) plan.get("requestId"), "SETTLED", RESERVATION, ACTUAL);
+        assertObligation((String) plan.get("requestId"), "SETTLED", reserved(plan), ACTUAL);
         assertThat(evidenceCount(plan)).isEqualTo(1);
 
         Money after = money();
@@ -103,10 +103,12 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
     @DisplayName("C13-02 concurrent reserve at the budget boundary: exactly one reservation and one send")
     void c13_02_concurrentReservationsCannotBothSpendTheLastBudget() throws Exception {
         Map<String, Object> current = success(request("GET", "/api/ai/budget", null));
-        long daily = before.held() + before.dailySettled() + RESERVATION + (RESERVATION - 1);
+        long reservation = reserved(prepare(fixture));
+        long daily = before.held() + before.dailySettled() + reservation + (reservation - 1);
         Map<String, Object> configured = configure(current.get("policyRevision"), Long.toString(daily), "10000000");
         activate(configured);
         Map<String, Object> first = prepare(fixture), second = prepare(fixture);
+        assertThat(List.of(reserved(first), reserved(second))).containsOnly(reservation);
         runtime.control(Map.of("mode", "hold", "release", false, "then", "success"));
         CountDownLatch start = new CountDownLatch(1);
         Reply a, b;
@@ -140,7 +142,7 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         assertThat(requestCount(loser)).isZero();
         assertThat(eventsFor(loser)).isEmpty();
         onlyDurablyIntendedEvent(winner);
-        assertObligation((String) winner.get("requestId"), "SETTLED", RESERVATION, ACTUAL);
+        assertObligation((String) winner.get("requestId"), "SETTLED", reservation, ACTUAL);
         Money after = money();
         assertThat(after.held()).isEqualTo(before.held());
         assertThat(after.dailySettled()).isEqualTo(before.dailySettled() + ACTUAL);
@@ -156,12 +158,10 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         "C13-06, status-429, true",
         "C13-07, no-usage, true",
         "C13-08, invalid-usage, true",
-        "C13-09, reasoning-usage, true",
         "C13-10, total-mismatch, true",
-        "C13-11, malformed, true",
-        "C13-12, wrong-model, true"
+        "C13-11, malformed, true"
     })
-    void c13_03to12_uncertainProviderOutcomeKeepsTheWholeReservation(String caseId, String mode, boolean received)
+    void c13_03to11_uncertainProviderOutcomeKeepsTheWholeReservation(String caseId, String mode, boolean received)
             throws Exception {
         Map<String, Object> plan = prepare(fixture);
         runtime.control(Map.of("mode", mode, "release", true));
@@ -172,11 +172,11 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         assertThat(event).containsEntry("received", received);
         assertThat(event.containsKey("bodyBase64")).isEqualTo(received);
         String requestId = (String) plan.get("requestId");
-        assertObligation(requestId, "UNKNOWN_HELD", RESERVATION, null);
+        assertObligation(requestId, "UNKNOWN_HELD", reserved(plan), null);
         assertThat(evidenceCount(plan)).isZero();
         assertThat(messageCount(fixture)).isZero();
         Money after = money();
-        assertThat(after.held()).isEqualTo(before.held() + RESERVATION);
+        assertThat(after.held()).isEqualTo(before.held() + reserved(plan));
         assertThat(after.dailySettled()).isEqualTo(before.dailySettled());
         assertThat(aiOff()).isTrue();
         assertLedgerAgreement();
@@ -185,10 +185,59 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         runtime.control(Map.of("mode", "success", "release", true));
         error(ask(fixture, plan), 409, "AI_REQUEST_PLAN_REQUIRED");
         reactivate();
-        assertObligation(requestId, "UNKNOWN_HELD", RESERVATION, null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertObligation(requestId, "UNKNOWN_HELD", reserved(plan), null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(eventsFor(plan)).hasSize(1);
         assertThat(runtime.events()).hasSize(sendsBefore + 1);
+    }
+
+    @ParameterizedTest(name = "{0} {1}: normal answer settled with its reported token total")
+    @CsvSource({"C13-09, reasoning-usage", "C13-12, snapshot-model"})
+    void c13_09and12_reasoningTokensAndAliasSnapshotsSettleNormally(String caseId, String mode) throws Exception {
+        Map<String, Object> plan = prepare(fixture);
+        runtime.control(Map.of("mode", mode, "release", true));
+        assertThat(success(ask(fixture, plan))).containsEntry("explanation", "Synthetic desktop answer");
+        onlyDurablyIntendedEvent(plan);
+        // Reasoning tokens are already part of completion_tokens and are not added twice.
+        assertObligation((String) plan.get("requestId"), "SETTLED", reserved(plan), ACTUAL);
+        assertThat(money().held()).isEqualTo(before.held());
+        assertThat(aiOff()).isFalse();
+        assertLedgerAgreement();
+    }
+
+    @ParameterizedTest(name = "{0} {1}: refusal {2} uses no tokens and leaves AI on")
+    @CsvSource({
+        "C13-36, reject-effort, REASONING_EFFORT, 0",
+        "C13-37, reject-model, MODEL, 0",
+        "C13-38, reject-key, KEY, 0",
+        "C13-39, reject-rate, RATE_LIMIT, 0",
+        "C13-40, output-exhausted, OUTPUT_EXHAUSTED, 150"
+    })
+    void c13_36to40_providerRefusalIsSettledAndExplained(String caseId, String mode, String reason, long actual)
+            throws Exception {
+        Map<String, Object> plan = prepare(fixture);
+        runtime.control(Map.of("mode", mode, "release", true));
+        Reply refused = ask(fixture, plan);
+        error(refused, 422, "AI_PROVIDER_REJECTED");
+        assertThat(read(refused.body())).containsEntry("reason", reason);
+        assertThat(refused.body()).doesNotContain("synthetic provider error");
+        onlyDurablyIntendedEvent(plan);
+        assertObligation((String) plan.get("requestId"), "SETTLED", reserved(plan), actual);
+        assertThat(evidenceCount(plan)).isEqualTo(1);
+        assertThat(messageCount(fixture)).isZero();
+        Money after = money();
+        assertThat(after.state()).isEqualTo("READY");
+        assertThat(after.held()).isEqualTo(before.held());
+        assertThat(after.dailySettled()).isEqualTo(before.dailySettled() + actual);
+        assertThat(aiOff()).isFalse();
+        assertLedgerAgreement();
+
+        // The next approved request works without another activation.
+        runtime.control(Map.of("mode", "success", "release", true));
+        Map<String, Object> next = prepare(fixture);
+        success(ask(fixture, next));
+        assertObligation((String) next.get("requestId"), "SETTLED", reserved(next), ACTUAL);
+        assertThat(runtime.events()).hasSize(sendsBefore + 2);
     }
 
     @Test
@@ -202,12 +251,12 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         Map<String, Object> retry = prepare(fixture);
         assertThat(retry.get("requestId")).isNotEqualTo(lost.get("requestId"));
         success(ask(fixture, retry));
-        assertObligation((String) lost.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
-        assertObligation((String) retry.get("requestId"), "SETTLED", RESERVATION, ACTUAL);
+        assertObligation((String) lost.get("requestId"), "UNKNOWN_HELD", reserved(lost), null);
+        assertObligation((String) retry.get("requestId"), "SETTLED", reserved(retry), ACTUAL);
         assertThat(eventsFor(lost)).hasSize(1);
         onlyDurablyIntendedEvent(retry);
         Money after = money();
-        assertThat(after.held()).isEqualTo(before.held() + RESERVATION);
+        assertThat(after.held()).isEqualTo(before.held() + reserved(lost));
         assertThat(after.dailySettled()).isEqualTo(before.dailySettled() + ACTUAL);
         assertThat(runtime.events()).hasSize(sendsBefore + 2);
         assertLedgerAgreement();
@@ -224,8 +273,8 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         for (int i = 0; i < 2; i++) {
             reactivate();
             assertThat(pgLiability()).isEqualTo(liability);
-            assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
-            assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
+            assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
+            assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
         }
         assertThat(Long.parseLong(journal().path("position").path("sequence").stringValue()))
                 .isGreaterThan(Long.parseLong(position.path("sequence").stringValue()));
@@ -267,11 +316,11 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         assertThat(eventsFor(plan)).isEmpty();
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION);
+                .containsEntry("reserved_micro_usd", reserved(plan));
         assertThat(aiOff()).isTrue();
         reactivate();
-        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(runtime.events()).hasSize(sendsBefore);
         assertLedgerAgreement();
     }
@@ -289,10 +338,10 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         onlyDurablyIntendedEvent(plan);
         assertThat(evidenceCount(plan)).isZero();
         assertThat(messageCount(fixture)).isZero();
-        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
+        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
         reactivate();
-        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(runtime.events()).hasSize(sendsBefore + 1);
         assertLedgerAgreement();
     }
@@ -327,18 +376,18 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         assertThat(eventsFor(plan)).isEmpty();
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION);
+                .containsEntry("reserved_micro_usd", reserved(plan));
         reactivate();
-        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(runtime.events()).hasSize(sendsBefore);
         assertLedgerAgreement();
     }
 
     @Test
-    @DisplayName("C13-20 stale price catalog (>30 days): no quote, no reservation, no send")
-    void c13_20_staleCatalogGivesNoQuote() throws Exception {
-        runtime.control(Map.of("mode", "success", "release", true, "catalog", "stale"));
+    @DisplayName("C13-20 model contract unavailable: no quote, no reservation, no send")
+    void c13_20_unavailableContractGivesNoQuote() throws Exception {
+        runtime.control(Map.of("mode", "success", "release", true, "catalog", "unavailable"));
         Reply plan;
         try {
             plan = request("POST", route(fixture, "/request-plan"), defaultBody());
@@ -354,7 +403,7 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
     }
 
     @ParameterizedTest(name = "{0} catalog becomes {1} between approval and dispatch: zero sends, conservative hold")
-    @CsvSource({"C13-21, stale", "C13-22, changed-price"})
+    @CsvSource({"C13-21, unavailable", "C13-22, changed-contract"})
     void c13_21to22_catalogChangeAfterApprovalSendsNothing(String caseId, String catalog) throws Exception {
         Map<String, Object> plan = prepare(fixture);
         runtime.control(Map.of("mode", "success", "release", true, "catalog", catalog));
@@ -367,17 +416,17 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         // The Java reservation committed before main's approval check; without proof of non-send it stays held.
         assertThat(requestRow(plan))
                 .containsEntry("status", "UNKNOWN_HELD")
-                .containsEntry("reserved_micro_usd", RESERVATION);
+                .containsEntry("reserved_micro_usd", reserved(plan));
         reactivate();
-        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", RESERVATION, null);
-        assertThat(money().held()).isEqualTo(before.held() + RESERVATION);
+        assertObligation((String) plan.get("requestId"), "UNKNOWN_HELD", reserved(plan), null);
+        assertThat(money().held()).isEqualTo(before.held() + reserved(plan));
         assertThat(runtime.events()).hasSize(sendsBefore);
         assertLedgerAgreement();
     }
 
     @ParameterizedTest(name = "{0} private QUOTE {1} is refused before any reservation or send")
     @CsvSource({
-        "C13-23, unknown-model",
+        "C13-23, model-mismatch",
         "C13-24, embedding-operation",
         "C13-25, unbounded-billing-body",
         "C13-26, caller-supplied-endpoint",
@@ -388,17 +437,14 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         Map<String, Object> body = new LinkedHashMap<>(supportedBody());
         Map<String, Object> input = quoteInput();
         switch (variant) {
-            case "unknown-model" -> {
-                input.put("model", "gpt-4o-2024-08-06");
-                body.put("model", "gpt-4o-2024-08-06");
-            }
+            case "model-mismatch" -> body.put("model", "another-chat-model");
             case "embedding-operation" -> {
                 input.put("model", "text-embedding-3-small");
                 input.put("operation", "EMBEDDING");
                 body.clear();
                 body.putAll(Map.of("model", "text-embedding-3-small", "input", "u"));
             }
-            case "unbounded-billing-body" -> body.put("reasoning_effort", "high");
+            case "unbounded-billing-body" -> body.put("web_search_options", Map.of());
             case "caller-supplied-endpoint" -> input.put("origin", "https://attacker.example.invalid");
             case "missing-output-cap" -> body.remove("max_completion_tokens");
             default -> throw new IllegalArgumentException(variant);
@@ -428,7 +474,7 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
         input.put("requestId", requestId);
         assertThatThrownBy(() -> main.exchange("QUOTE", input)).isInstanceOf(AiSafetyUnavailableException.class);
         onlyDurablyIntendedEvent(plan);
-        assertObligation(requestId, "SETTLED", RESERVATION, ACTUAL);
+        assertObligation(requestId, "SETTLED", reserved(plan), ACTUAL);
         assertThat(runtime.events()).hasSize(sendsBefore + 1);
         assertLedgerAgreement();
     }
@@ -438,9 +484,11 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
     void c13_29_permitRequiresApprovalAndACommittedReservation() throws Exception {
         long rows = ledgerRows();
         Map<String, Object> input = quoteInput();
-        input.put("bodyBase64", Base64.getEncoder().encodeToString(json.writeValueAsBytes(supportedBody())));
+        byte[] wire = json.writeValueAsBytes(supportedBody());
+        input.put("bodyBase64", Base64.getEncoder().encodeToString(wire));
         JsonNode quote = main.exchange("QUOTE", input);
-        assertThat(quote.path("reservedMicroUsd").stringValue()).isEqualTo(Long.toString(RESERVATION));
+        assertThat(quote.path("reservedMicroUsd").stringValue())
+                .isEqualTo(Integer.toString(wire.length + FRAMING_TOKENS + MAX_OUTPUT_TOKENS));
         String requestId = (String) input.get("requestId");
         String payload = quote.path("payloadSha256").stringValue();
         Map<String, Object> execute = Map.of("requestId", requestId, "payloadSha256", payload);
@@ -465,9 +513,9 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
 
     private static Map<String, Object> supportedBody() {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", AiDesktopGateway.MODEL);
+        body.put("model", MODEL);
         body.put("messages", List.of(Map.of("role", "system", "content", "s"), Map.of("role", "user", "content", "u")));
-        body.put("max_completion_tokens", 2048);
+        body.put("max_completion_tokens", MAX_OUTPUT_TOKENS);
         body.put("response_format", Map.of("type", "json_object"));
         body.put("stream", false);
         body.put("n", 1);
@@ -491,13 +539,13 @@ class AiCostEgressMatrixIntegrationTest extends CostEgressHarness {
                 jdbc.queryForObject("select revision from user_ai_preferences where user_id=?", Long.class, userId)
                         .toString());
         input.put("provider", "openai");
-        input.put("model", AiDesktopGateway.MODEL);
+        input.put("model", MODEL);
         input.put("operation", "CHAT");
         input.put("policyRevision", gate.get("policy_revision").toString());
         input.put("policySha256", gate.get("policy_sha256"));
         input.put("budgetDay", LocalDate.now(ZoneOffset.UTC).toString());
         input.put("expiresAt", Instant.now().plusSeconds(300).toEpochMilli());
-        input.put("outputTokenCap", "2048");
+        input.put("outputTokenCap", Integer.toString(MAX_OUTPUT_TOKENS));
         input.put("bodyBase64", Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8)));
         return input;
     }

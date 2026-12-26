@@ -31,8 +31,8 @@ public class AiRequestPlanService {
             String systemPrompt,
             String userPrompt,
             String payloadSha256,
-            String costStatus,
-            AiDesktopGateway.Cost cost) {
+            String tokenStatus,
+            AiDesktopGateway.Tokens tokens) {
         @Override
         public String toString() {
             return "AiRequestPlanView[redacted]";
@@ -122,6 +122,7 @@ public class AiRequestPlanService {
                         issued.requestId(),
                         built.digest(),
                         issued.expiresAt(),
+                        provider.generation(),
                         binding.payload());
                 store.attachQuote(issued, quote);
             }
@@ -143,7 +144,7 @@ public class AiRequestPlanService {
                 binding.payload().user(),
                 built.digest(),
                 quote == null ? "UNAVAILABLE" : "AVAILABLE",
-                quote == null ? null : quote.cost());
+                quote == null ? null : quote.tokens());
     }
 
     Approved consume(long projectId, long userId, AssistantService.AskRequest request, AIProvider provider) {

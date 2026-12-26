@@ -5,9 +5,13 @@ const crypto = require('node:crypto');
 const { TextDecoder } = require('node:util');
 
 const MAX_INTEGER = 9223372036854775807n;
-const MILLION = 1000000n;
-const DAY_MS = 86400000;
-const CATALOG_TTL_MS = 30 * DAY_MS;
+// Unit of every new amount. The *MicroUsd names are part of the hash-chained journal, the database and
+// existing backups, so they stay; amounts recorded under this unit are token counts. Rows recorded in
+// micro-USD by earlier builds keep their own priceVersion and are never added to a token total.
+const TOKEN_UNIT = 'token-count-v1';
+// Structured provider answers that mean the request was refused before any token was generated.
+const REFUSED = new Set([400, 401, 403, 404, 413, 422, 429]);
+const REJECTIONS = new Set(['REASONING_EFFORT', 'OUTPUT_LIMIT', 'INPUT_TOO_LONG', 'MODEL', 'KEY', 'RATE_LIMIT', 'OTHER']);
 const PLAN_TTL_MS = 10 * 60 * 1000;
 const LIMITS = Object.freeze({ bodyBytes: 1024 * 1024, totalBodyBytes: 64 * 1024 * 1024,
   pending: 64, pendingPerOwner: 32, requests: 10000, concurrent: 2, responseBytes: 2 * 1024 * 1024,
@@ -68,8 +72,6 @@ function freeze(value) {
   return value;
 }
 function same(a, b) { return canonical(a) === canonical(b); }
-function ceil(numerator, denominator) { return (numerator + denominator - 1n) / denominator; }
-function boundedMoney(value) { if (value < 0n || value > MAX_INTEGER) fail('UNSUPPORTED'); return value.toString(); }
 
 // JSON.parse alone silently accepts duplicate keys. Scan strings/containers before parsing; valid
 // JSON still comes from the built-in parser. Do not reserialize the approved wire body.
@@ -106,36 +108,31 @@ function parseBody(bytes, maximum = LIMITS.bodyBytes) {
   } catch { fail('INVALID'); }
 }
 
+const CONTRACT_METHODS = ['validateBody', 'inputBound', 'readUsage', 'readRejection'];
 const CONTRACT_FIELDS = ['provider', 'model', 'operation', 'endpointId', 'adapterVersion', 'tokenizerId', 'tokenizerVersion',
-  'costContractSha256', 'priceVersion', 'priceSha256', 'verifiedAtEpochMs', 'inputTokenLimit', 'embeddingTokenLimit',
-  'outputTokenLimit', 'rates', 'validateBody', 'inputBound', 'readUsage'];
-const RATE_FIELDS = ['inputMicroUsdPerMillion', 'cachedInputMicroUsdPerMillion', 'outputMicroUsdPerMillion', 'embeddingMicroUsdPerMillion', 'fixedMicroUsd'];
-function contract(value, now) {
+  'costContractSha256', 'priceVersion', 'priceSha256', 'inputTokenLimit', 'embeddingTokenLimit', 'outputTokenLimit',
+  ...CONTRACT_METHODS];
+function contract(value) {
   if (!value) fail('UNSUPPORTED');
   try {
     exact(value, CONTRACT_FIELDS);
     const endpoint = ENDPOINTS[value.endpointId];
     if (!endpoint || endpoint.provider !== value.provider || endpoint.operation !== value.operation) fail('UNSUPPORTED');
-    for (const name of ['provider', 'model', 'adapterVersion', 'tokenizerId', 'tokenizerVersion', 'priceVersion']) id(value[name]);
-    if (value.priceVersion.length > 96) fail('UNSUPPORTED');
-    hash(value.costContractSha256); hash(value.priceSha256); milliseconds(value.verifiedAtEpochMs);
-    if (value.verifiedAtEpochMs > now || now - value.verifiedAtEpochMs > CATALOG_TTL_MS) fail('UNSUPPORTED');
+    for (const name of ['provider', 'model', 'adapterVersion', 'tokenizerId', 'tokenizerVersion']) id(value[name]);
+    if (value.priceVersion !== TOKEN_UNIT) fail('UNSUPPORTED');
+    hash(value.costContractSha256); hash(value.priceSha256);
     for (const name of ['inputTokenLimit', 'embeddingTokenLimit', 'outputTokenLimit']) integer(value[name]);
-    for (const name of ['validateBody', 'inputBound', 'readUsage']) if (typeof value[name] !== 'function') fail('UNSUPPORTED');
-    exact(value.rates, RATE_FIELDS); for (const valueRate of Object.values(value.rates)) integer(valueRate);
-    if (BigInt(value.rates.cachedInputMicroUsdPerMillion) > BigInt(value.rates.inputMicroUsdPerMillion)) fail('UNSUPPORTED');
-    const metadata = Object.fromEntries(CONTRACT_FIELDS.filter(name => typeof value[name] !== 'function').map(name => [name, clone(value[name])]));
-    return Object.freeze({ ...freeze(metadata), validateBody: value.validateBody, inputBound: value.inputBound,
-      readUsage: value.readUsage, fingerprint: sha(canonical(metadata)) });
+    for (const name of CONTRACT_METHODS) if (typeof value[name] !== 'function') fail('UNSUPPORTED');
+    const metadata = Object.fromEntries(CONTRACT_FIELDS.filter(name => !CONTRACT_METHODS.includes(name)).map(name => [name, clone(value[name])]));
+    return Object.freeze({ ...freeze(metadata), ...Object.fromEntries(CONTRACT_METHODS.map(name => [name, value[name]])),
+      fingerprint: sha(canonical(metadata)) });
   } catch { fail('UNSUPPORTED'); }
 }
-function cost(rates, usage, reserve) {
-  const numerator = (BigInt(usage.inputTokens) - BigInt(usage.cachedInputTokens)) * BigInt(rates.inputMicroUsdPerMillion)
-    + BigInt(usage.cachedInputTokens) * BigInt(rates.cachedInputMicroUsdPerMillion)
-    + BigInt(usage.outputTokens) * BigInt(rates.outputMicroUsdPerMillion)
-    + BigInt(usage.embeddingInputTokens) * BigInt(rates.embeddingMicroUsdPerMillion)
-    + BigInt(rates.fixedMicroUsd) * MILLION;
-  return boundedMoney(reserve ? ceil(numerator * 11n, MILLION * 10n) : ceil(numerator, MILLION));
+// Cached and reasoning tokens are already inside the input and output totals.
+function tokens(usage) {
+  const total = BigInt(usage.inputTokens) + BigInt(usage.outputTokens) + BigInt(usage.embeddingInputTokens);
+  if (total > MAX_INTEGER) fail('UNSUPPORTED');
+  return total.toString();
 }
 function bound(model, body, outputMax) {
   try {
@@ -148,7 +145,7 @@ function bound(model, body, outputMax) {
         || BigInt(outputMax) > BigInt(model.outputTokenLimit)
         || (model.operation === 'CHAT' && (outputMax === '0' || result.embeddingInputTokens !== '0'))
         || (model.operation === 'EMBEDDING' && (outputMax !== '0' || result.inputTokens !== '0'))) fail('UNSUPPORTED');
-    return { ...result, cachedInputTokens: '0', outputTokens: outputMax };
+    return { ...result, outputTokens: outputMax };
   } catch { fail('UNSUPPORTED'); }
 }
 function endpointRequest(model, credential, body, requestId) {
@@ -185,7 +182,7 @@ function metadata(input, model, bounds, installationId, mainEpoch, validUntilEpo
   const result = { requestId: input.requestId, installationId, ownerUserId: input.ownerUserId, projectId: input.projectId,
     snapshotId: input.snapshotId, approvalId: input.approvalId, planSha256: input.planSha256,
     wireBodySha256, wireBodyBytes: String(input.body.length), budgetDay: input.budgetDay,
-    priceVersion: model.priceVersion, reservedMicroUsd: cost(model.rates, bounds, true), dispatchBinding };
+    priceVersion: model.priceVersion, reservedMicroUsd: tokens(bounds), dispatchBinding };
   return freeze({ ...result, payloadSha256: sha(canonical(result)) });
 }
 function reservation(value) {
@@ -271,11 +268,20 @@ function position(snapshot) {
 function usage(model, bytes) {
   try {
     const value = model.readUsage(parseBody(bytes, LIMITS.responseBytes));
-    exact(value, ['inputTokens', 'cachedInputTokens', 'outputTokens', 'embeddingInputTokens']);
+    exact(value, ['inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningTokens', 'embeddingInputTokens']);
     for (const count of Object.values(value)) integer(count);
-    if (BigInt(value.cachedInputTokens) > BigInt(value.inputTokens) || (model.operation === 'CHAT' && value.embeddingInputTokens !== '0')
+    if (BigInt(value.cachedInputTokens) > BigInt(value.inputTokens) || BigInt(value.reasoningTokens) > BigInt(value.outputTokens) || (model.operation === 'CHAT' && value.embeddingInputTokens !== '0')
         || (model.operation === 'EMBEDDING' && (value.inputTokens !== '0' || value.outputTokens !== '0'))) fail('USAGE_UNKNOWN');
     return freeze({ ...value });
+  } catch { fail('USAGE_UNKNOWN'); }
+}
+const NO_USAGE = Object.freeze({ inputTokens: '0', cachedInputTokens: '0', outputTokens: '0', reasoningTokens: '0', embeddingInputTokens: '0' });
+// The provider's text never leaves this function: only a fixed category does.
+function rejection(model, statusCode, bytes) {
+  try {
+    const value = model.readRejection(statusCode, parseBody(bytes, LIMITS.responseBytes));
+    if (!REJECTIONS.has(value)) fail('USAGE_UNKNOWN');
+    return value;
   } catch { fail('USAGE_UNKNOWN'); }
 }
 
@@ -346,8 +352,8 @@ async function createAiEgress(options) {
     const clock = now();
     if (clock.time >= entry.until || clock.ticks - entry.createdTicks >= PLAN_TTL_MS) fail('EXPIRED');
     if (new Date(clock.time).toISOString().slice(0, 10) !== entry.input.budgetDay) fail('EXPIRED');
-    const next = contract(options.contractCatalog({ provider: entry.input.provider, model: entry.input.model, operation: entry.input.operation }), clock.time);
-    if (next.fingerprint !== entry.model.fingerprint || ['validateBody', 'inputBound', 'readUsage'].some(name => next[name] !== entry.model[name])
+    const next = contract(options.contractCatalog({ provider: entry.input.provider, model: entry.input.model, operation: entry.input.operation }));
+    if (next.fingerprint !== entry.model.fingerprint || CONTRACT_METHODS.some(name => next[name] !== entry.model[name])
         || !same(bound(next, entry.parsed, entry.input.outputTokenCap), entry.bounds)
         || sha(entry.input.body) !== entry.metadata.wireBodySha256) fail('CHANGED');
     return next;
@@ -389,6 +395,7 @@ async function createAiEgress(options) {
     let held = 0n; let daily = 0n; let monthly = 0n;
     for (const row of union.values()) {
       if (row.conflict) fail('RECOVERY_REQUIRED');
+      if (row.priceVersion !== TOKEN_UNIT) continue;
       const amount = liability(row);
       if (row.status !== 'SETTLED') held += amount;
       else { if (row.budgetDay === today) daily += amount; if (row.budgetDay.slice(0, 7) === today.slice(0, 7)) monthly += amount; }
@@ -500,10 +507,10 @@ async function createAiEgress(options) {
       if (issued.size >= LIMITS.requests || pending.size + executing.size >= LIMITS.pending
           || [...pending.values(), ...executing.values()].filter(e => e.input.ownerUserId === value.ownerUserId).length >= LIMITS.pendingPerOwner
           || bytesHeld + value.body.length > LIMITS.totalBodyBytes) fail('CAPACITY');
-      const model = contract(options.contractCatalog({ provider: value.provider, model: value.model, operation: value.operation }), clock.time);
+      const model = contract(options.contractCatalog({ provider: value.provider, model: value.model, operation: value.operation }));
       if (model.provider !== value.provider || model.model !== value.model || model.operation !== value.operation) fail('UNSUPPORTED');
       const parsed = parseBody(value.body); const bounds = bound(model, parsed, value.outputTokenCap);
-      const until = Math.min(value.expiresAt, clock.time + PLAN_TTL_MS, model.verifiedAtEpochMs + CATALOG_TTL_MS);
+      const until = Math.min(value.expiresAt, clock.time + PLAN_TTL_MS);
       if (until <= clock.time || value.budgetDay !== new Date(clock.time).toISOString().slice(0, 10)) fail('EXPIRED');
       entry = { input: value, parsed, model, bounds, until, createdTicks: clock.ticks, approved: false, released: false,
         metadata: metadata(value, model, bounds, installationId, mainEpoch, until) };
@@ -554,18 +561,21 @@ async function createAiEgress(options) {
       const outcome = await response;
       if (outcome.error) fail('TRANSPORT_FAILED');
       exact(outcome.value, ['statusCode', 'body', 'providerRequestId']);
-      if (!Number.isInteger(outcome.value.statusCode) || outcome.value.statusCode < 200 || outcome.value.statusCode > 299
+      const refused = REFUSED.has(outcome.value.statusCode);
+      if (!Number.isInteger(outcome.value.statusCode) || (!refused && (outcome.value.statusCode < 200 || outcome.value.statusCode > 299))
           || !Buffer.isBuffer(outcome.value.body) || !outcome.value.body.length || outcome.value.body.length > LIMITS.responseBytes) fail('USAGE_UNKNOWN');
       if (outcome.value.providerRequestId !== null) id(outcome.value.providerRequestId);
       responseBytes = Buffer.from(outcome.value.body);
-      const used = usage(entry.model, responseBytes); const actualMicroUsd = cost(entry.model.rates, used, false);
+      // A refusal settles at zero tokens, so a wrong reasoning effort or key does not hold the reservation or turn AI off.
+      const rejected = refused ? rejection(entry.model, outcome.value.statusCode, responseBytes) : null;
+      const used = refused ? NO_USAGE : usage(entry.model, responseBytes); const actualMicroUsd = tokens(used);
       const proofSha256 = sha(canonical({ requestId: entry.input.requestId, payloadSha256: entry.metadata.payloadSha256,
         wireBodySha256: entry.metadata.wireBodySha256, mainEpoch, priceSha256: entry.model.priceSha256,
-        providerRequestId: outcome.value.providerRequestId, responseSha256: sha(responseBytes), usage: used, actualMicroUsd }));
+        providerRequestId: outcome.value.providerRequestId, responseSha256: sha(responseBytes), usage: used, rejection: rejected, actualMicroUsd }));
       const observed = freeze({ installationId, requestId: entry.input.requestId, payloadSha256: entry.metadata.payloadSha256,
         priceVersion: entry.model.priceVersion, proofSha256, mainEpoch, receiptType: 'USAGE', providerRequestId: outcome.value.providerRequestId,
         usageDimensions: { units: { INPUT_TOKENS: used.inputTokens, CACHED_INPUT_TOKENS: used.cachedInputTokens, OUTPUT_TOKENS: used.outputTokens,
-          EMBEDDING_INPUT_TOKENS: used.embeddingInputTokens, REQUESTS: '1' } }, actualMicroUsd });
+          REASONING_TOKENS: used.reasoningTokens, EMBEDDING_INPUT_TOKENS: used.embeddingInputTokens, REQUESTS: '1' } }, actualMicroUsd });
       await serialize(async () => {
         observations.set(entry.input.requestId, observed);
         await options.commitEvidence(freeze(clone(observed)));
@@ -577,8 +587,9 @@ async function createAiEgress(options) {
       });
       // Accounting has completed before answer bytes leave main. Caller persistence failure cannot undo it.
       const result = { requestId: entry.input.requestId, payloadSha256: entry.metadata.payloadSha256,
-        statusCode: outcome.value.statusCode, body: responseBytes, actualMicroUsd, proofSha256 };
-      responseBytes = null; return Object.freeze(result);
+        statusCode: outcome.value.statusCode, body: refused ? Buffer.alloc(0) : responseBytes, rejection: rejected, actualMicroUsd, proofSha256 };
+      if (!refused) responseBytes = null;
+      return Object.freeze(result);
     } catch (error) {
       await serialize(async () => {
         if (intent) try { await journal.holdUnknown(entry.input.requestId, 'UNKNOWN_USAGE'); } catch { /* Durable state remains authoritative. */ }
@@ -774,4 +785,4 @@ async function createAiEgress(options) {
   return Object.freeze({ prepare, approve, execute, activate, reconcile, latch, latchOffline, beginMaintenance, diagnostics, close });
 }
 
-module.exports = Object.freeze({ createAiEgress, AiEgressError, LIMITS, CATALOG_TTL_MS, PLAN_TTL_MS });
+module.exports = Object.freeze({ createAiEgress, AiEgressError, LIMITS, PLAN_TTL_MS, TOKEN_UNIT });

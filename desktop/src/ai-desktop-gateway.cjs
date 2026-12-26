@@ -6,8 +6,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createAiEgress } = require('./ai-egress.cjs');
 const { openAiEgressBridge } = require('./ai-egress-bridge.cjs');
-const { contractCatalog, SUPPORTED_MODEL } = require('./ai-model-contracts.cjs');
-const { createProviderTransport } = require('./ai-https-transport.cjs');
+const { contractCatalog, readModelList, readRejection } = require('./ai-model-contracts.cjs');
+const { createProviderTransport, createProviderModelList } = require('./ai-https-transport.cjs');
 
 function fail() { throw new Error('AI gateway unavailable'); }
 function exact(value, fields) {
@@ -43,7 +43,8 @@ function decryptCredential(value, key) {
 
 async function openDesktopAiGateway({ installationId, runningBuild, temporaryRoot, tokenEncryptionKey,
   openJournal, freshEnrollmentAllowed, adapter, recoveryMode = false, verifyMaintenanceSeal, verifyMaintenanceCompletion,
-  catalog = contractCatalog, buildMetadata = null, transport = createProviderTransport(buildMetadata), windowsBoundary }) {
+  catalog = contractCatalog, buildMetadata = null, transport = createProviderTransport(buildMetadata),
+  modelList = createProviderModelList(buildMetadata), windowsBoundary }) {
   const mainEpoch = crypto.randomUUID(); let channelEpoch = crypto.randomBytes(32).toString('hex');
   let capability = crypto.randomBytes(32).toString('hex');
   let core; let bridge; let directory; let authority; let closed = false; let closePromise;
@@ -57,6 +58,7 @@ async function openDesktopAiGateway({ installationId, runningBuild, temporaryRoo
   function channelLost() { channelFailed = true; void latchOffline('RESTORE').catch(() => {}); }
   let controlEpoch = 0;
   let activeRequests = 0;
+  let listing = null;
   let rotating = false; let channelFailed = false; let rotationTask = null;
   function latchOffline(reason = 'USER_OFF') { controlEpoch++; return core.latchOffline(reason); }
   const key = Buffer.from(tokenEncryptionKey, 'base64');
@@ -90,12 +92,29 @@ async function openDesktopAiGateway({ installationId, runningBuild, temporaryRoo
       const local = await adapter.readLocalOwner();
       equal(local.installationId, installationId); equal(local.ownerUserId, input.ownerUserId);
     }
+    // Runs only when the user asks for the list. It sends the key and nothing else: no project content, no
+    // token use, so it does not need AI to be on. The backend passes the key encrypted, as it stores it.
+    async function models(payload) {
+      exact(payload, ['ownerUserId', 'keyVersion', 'nonceBase64', 'encryptedKey']);
+      if (recoveryMode || rotating || listing) fail();
+      const current = new AbortController(); listing = current;
+      let body;
+      try {
+        await owner(payload);
+        const answer = await modelList(decryptCredential(payload, key), current.signal);
+        body = answer.body;
+        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+        if (answer.statusCode === 200) return { models: readModelList(parsed), rejection: null };
+        return { models: [], rejection: readRejection(answer.statusCode, parsed) };
+      } finally { body?.fill(0); listing = null; }
+    }
     async function handler(operation, payload) {
       if (closed || channelFailed) fail();
       switch (operation) {
         case 'STATUS':
           exact(payload, []);
-          return { installationId, mainEpoch, ...core.diagnostics(), activeRequests, supportedModels: [SUPPORTED_MODEL] };
+          return { installationId, mainEpoch, ...core.diagnostics(), activeRequests };
+        case 'MODELS': return models(payload);
         case 'ENROLLMENT': {
           exact(payload, ['installationId', 'ownerUserId']); equal(payload.installationId, installationId); await owner(payload);
           if (freshEnrollmentAllowed !== true) return null;
@@ -169,6 +188,7 @@ async function openDesktopAiGateway({ installationId, runningBuild, temporaryRoo
                   // the old backend before rotation; closing the bridge drains remaining handlers.
                   await handle.readProjection();
                   if (closed) fail();
+                  listing?.abort();
                   await bridge.close();
                   if (closed) fail();
                   capability = crypto.randomBytes(32).toString('hex'); channelEpoch = crypto.randomBytes(32).toString('hex');
@@ -195,7 +215,7 @@ async function openDesktopAiGateway({ installationId, runningBuild, temporaryRoo
       },
       close() {
         if (closePromise) return closePromise;
-        closed = true;
+        closed = true; listing?.abort();
         closePromise = (async () => {
           let failure;
           try { await latchOffline('USER_OFF'); } catch (error) { failure = error; }

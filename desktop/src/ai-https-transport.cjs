@@ -61,76 +61,115 @@ function validationProviderTarget(metadata) {
     port: Number(match[2]) });
 }
 
+const CHAT = Object.freeze({ method: 'POST', path: '/v1/chat/completions' });
+const MODELS = Object.freeze({ method: 'GET', path: '/v1/models' });
+// Refusals the provider explains in JSON. They are returned so the caller can settle and classify them;
+// every other non-2xx status, including redirects and 5xx, stays an unavailable response.
+const REFUSED = new Set([400, 401, 403, 404, 413, 422, 429]);
+const LIST_TIMEOUT_MS = 20000;
+const MAX_RESPONSE = 2 * 1024 * 1024;
+const BEARER = /^Bearer [^\x00-\x20\x7f]{1,4096}$/;
+
+function loopbackOpener(target, endpoint) {
+  return (headers, onResponse) => http.request({ protocol: 'http:', hostname: target.hostname,
+    family: target.family, port: target.port, path: endpoint.path, method: endpoint.method, agent: false,
+    lookup: (hostname, options, callback) => callback(unavailable()), headers }, onResponse);
+}
+function httpsOpener(endpoint, requestImpl, lookupImpl) {
+  return (headers, onResponse) => requestImpl({ protocol: 'https:', hostname: 'api.openai.com', port: 443,
+    path: endpoint.path, method: endpoint.method, agent: false, rejectUnauthorized: true,
+    servername: 'api.openai.com', lookup: (hostname, options, callback) => restrictedLookup(lookupImpl, hostname, options, callback),
+    minVersion: 'TLSv1.2', headers }, onResponse);
+}
 function createProviderTransport(metadata) {
   const target = validationProviderTarget(metadata);
-  if (!target) return createHttpsTransport();
-  return createTransport((headers, onResponse) => http.request({ protocol: 'http:', hostname: target.hostname,
-    family: target.family, port: target.port, path: '/v1/chat/completions', method: 'POST', agent: false,
-    lookup: (hostname, options, callback) => callback(unavailable()), headers }, onResponse));
+  return target ? createTransport(loopbackOpener(target, CHAT)) : createHttpsTransport();
 }
-
 function createHttpsTransport(requestImpl = https.request, lookupImpl = dns.lookup) {
-  return createTransport((headers, onResponse) => requestImpl({ protocol: 'https:', hostname: 'api.openai.com', port: 443,
-    path: '/v1/chat/completions', method: 'POST', agent: false, rejectUnauthorized: true,
-    servername: 'api.openai.com', lookup: (hostname, options, callback) => restrictedLookup(lookupImpl, hostname, options, callback),
-    minVersion: 'TLSv1.2', headers }, onResponse));
+  return createTransport(httpsOpener(CHAT, requestImpl, lookupImpl));
+}
+// Same fixed host, address, TLS, redirect and retry rules as the chat request; only the key is sent.
+function createProviderModelList(metadata) {
+  const target = validationProviderTarget(metadata);
+  return target ? createModelList(loopbackOpener(target, MODELS)) : createHttpsModelList();
+}
+function createHttpsModelList(requestImpl = https.request, lookupImpl = dns.lookup) {
+  return createModelList(httpsOpener(MODELS, requestImpl, lookupImpl));
+}
+function createModelList(open) {
+  return function listModels(credential, signal) {
+    const authorization = `Bearer ${credential}`;
+    if (typeof credential !== 'string' || !BEARER.test(authorization)) return Promise.reject(unavailable());
+    return exchange(open, { Accept: 'application/json', Authorization: authorization, 'Accept-Encoding': 'identity' },
+      null, LIST_TIMEOUT_MS, MAX_RESPONSE, signal);
+  };
 }
 
 function createTransport(open) {
   return function transport(request) {
     const headers = request?.headers;
     // Defense in depth: this transport has no caller-selected host, TLS settings, proxy, or redirects.
-    if (request?.origin !== 'https://api.openai.com' || request.path !== '/v1/chat/completions'
-        || request.method !== 'POST' || request.retries !== 0 || request.redirects !== 0
-        || request.timeoutMs !== 60000 || request.maxResponseBytes !== 2 * 1024 * 1024
+    if (request?.origin !== 'https://api.openai.com' || request.path !== CHAT.path
+        || request.method !== CHAT.method || request.retries !== 0 || request.redirects !== 0
+        || request.timeoutMs !== 60000 || request.maxResponseBytes !== MAX_RESPONSE
         || !Buffer.isBuffer(request.body) || !request.body.length || request.body.length > 1024 * 1024
         || !headers || Object.keys(headers).sort().join(',') !== 'Accept,Authorization,Content-Type'
         || headers.Accept !== 'application/json' || headers['Content-Type'] !== 'application/json'
-        || typeof headers.Authorization !== 'string' || !/^Bearer [^\x00-\x20\x7f]{1,4096}$/.test(headers.Authorization))
+        || typeof headers.Authorization !== 'string' || !BEARER.test(headers.Authorization))
       return Promise.reject(unavailable());
-    return new Promise((resolve, reject) => {
-      let client; let response; let done = false; let received = 0;
-      const chunks = []; const body = Buffer.from(request.body);
-      const finish = (error, value) => {
-        if (done) return;
-        done = true; clearTimeout(timer); body.fill(0);
-        for (const chunk of chunks) chunk.fill(0);
-        if (error) { response?.destroy(); client?.destroy(); reject(unavailable()); }
-        else resolve(value);
-      };
-      // Total deadline includes DNS, TLS, upload, headers and body; socket idle timeout is insufficient.
-      const timer = setTimeout(() => finish(unavailable()), request.timeoutMs);
-      try {
-        client = open({ ...headers, 'Content-Length': String(body.length), 'Accept-Encoding': 'identity' }, incoming => {
-          response = incoming;
-          if (done) { incoming.destroy(); return; }
-          const encoding = incoming.headers['content-encoding'];
-          if (!Number.isInteger(incoming.statusCode) || incoming.statusCode < 200 || incoming.statusCode > 299
-              || (encoding && encoding !== 'identity')
-              || typeof incoming.headers['content-type'] !== 'string'
-              || !/^application\/json(?:\s*;.*)?$/i.test(incoming.headers['content-type'])) { finish(unavailable()); return; }
-          incoming.on('error', () => finish(unavailable()));
-          incoming.on('aborted', () => finish(unavailable()));
-          incoming.on('data', chunk => {
-            if (done) return;
-            received += chunk.length;
-            if (received > request.maxResponseBytes) { finish(unavailable()); return; }
-            chunks.push(Buffer.from(chunk));
-          });
-          incoming.on('end', () => {
-            if (done) return;
-            if (!incoming.complete || !received) { finish(unavailable()); return; }
-            const id = incoming.headers['x-request-id'];
-            if (id !== undefined && (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))) {
-              finish(unavailable()); return;
-            }
-            finish(null, { statusCode: incoming.statusCode, body: Buffer.concat(chunks), providerRequestId: id ?? null });
-          });
-        });
-        client.on('error', () => finish(unavailable()));
-        client.end(body);
-      } catch { finish(unavailable()); }
-    });
+    return exchange(open, { ...headers, 'Content-Length': String(request.body.length), 'Accept-Encoding': 'identity' },
+      Buffer.from(request.body), request.timeoutMs, request.maxResponseBytes);
   };
 }
-module.exports = Object.freeze({ createHttpsTransport, createProviderTransport, validationProviderTarget });
+
+function exchange(open, headers, body, timeoutMs, maxResponseBytes, signal) {
+  return new Promise((resolve, reject) => {
+    let client; let response; let done = false; let received = 0;
+    const chunks = [];
+    const aborted = () => finish(unavailable());
+    const finish = (error, value) => {
+      if (done) return;
+      done = true; clearTimeout(timer); signal?.removeEventListener('abort', aborted); body?.fill(0);
+      for (const chunk of chunks) chunk.fill(0);
+      if (error) { response?.destroy(); client?.destroy(); reject(unavailable()); }
+      else resolve(value);
+    };
+    // Total deadline includes DNS, TLS, upload, headers and body; socket idle timeout is insufficient.
+    const timer = setTimeout(() => finish(unavailable()), timeoutMs);
+    if (signal?.aborted) { finish(unavailable()); return; }
+    signal?.addEventListener('abort', aborted, { once: true });
+    try {
+      client = open(headers, incoming => {
+        response = incoming;
+        if (done) { incoming.destroy(); return; }
+        const encoding = incoming.headers['content-encoding'];
+        const status = incoming.statusCode;
+        if (!Number.isInteger(status) || ((status < 200 || status > 299) && !REFUSED.has(status))
+            || (encoding && encoding !== 'identity')
+            || typeof incoming.headers['content-type'] !== 'string'
+            || !/^application\/json(?:\s*;.*)?$/i.test(incoming.headers['content-type'])) { finish(unavailable()); return; }
+        incoming.on('error', () => finish(unavailable()));
+        incoming.on('aborted', () => finish(unavailable()));
+        incoming.on('data', chunk => {
+          if (done) return;
+          received += chunk.length;
+          if (received > maxResponseBytes) { finish(unavailable()); return; }
+          chunks.push(Buffer.from(chunk));
+        });
+        incoming.on('end', () => {
+          if (done) return;
+          if (!incoming.complete || !received) { finish(unavailable()); return; }
+          const id = incoming.headers['x-request-id'];
+          if (id !== undefined && (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))) {
+            finish(unavailable()); return;
+          }
+          finish(null, { statusCode: status, body: Buffer.concat(chunks), providerRequestId: id ?? null });
+        });
+      });
+      client.on('error', () => finish(unavailable()));
+      if (body) client.end(body); else client.end();
+    } catch { finish(unavailable()); }
+  });
+}
+module.exports = Object.freeze({ createHttpsTransport, createProviderTransport, createHttpsModelList, createProviderModelList,
+  validationProviderTarget });

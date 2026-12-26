@@ -17,7 +17,7 @@ public final class AiCostApiErrors {
             case "BUDGET_EXCEEDED" -> {
                 code = "AI_COST_BUDGET_EXCEEDED";
                 status = HttpStatus.TOO_MANY_REQUESTS;
-                detail = "The request exceeds the daily or monthly AI budget, including pending usage.";
+                detail = "The request exceeds the daily or monthly token limit, including pending usage.";
             }
             case "CONCURRENCY_LIMIT" -> {
                 code = "AI_COST_BUSY";
@@ -33,7 +33,7 @@ public final class AiCostApiErrors {
                 code = "AI_COST_RECONCILIATION_REQUIRED";
                 status = HttpStatus.SERVICE_UNAVAILABLE;
                 detail =
-                        "AI costs require reconciliation. Pending costs remain reserved and no automatic retry is performed.";
+                        "AI token use requires reconciliation. Pending tokens remain reserved and no automatic retry is performed.";
             }
         }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);

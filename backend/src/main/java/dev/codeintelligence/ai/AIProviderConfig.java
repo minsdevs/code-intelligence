@@ -12,19 +12,21 @@ public class AIProviderConfig {
     @Bean
     AIProviderFactory aiProviderFactory(
             AiProperties properties, RestClient.Builder restClientBuilder, JsonMapper json, AiMainGatewayClient main) {
-        return (provider, apiKey, model) -> main.enabled()
-                ? new DesktopMetadataProvider(provider, model)
+        return (provider, apiKey, model, generation) -> main.enabled()
+                ? new DesktopMetadataProvider(provider, model, generation)
                 : switch (provider == null ? "" : provider.strip().toLowerCase(Locale.ROOT)) {
-                    case "openai" -> new OpenAIProvider(properties.openai(), restClientBuilder, json, apiKey, model);
-                    case "gemini" -> new GeminiProvider(properties.gemini(), restClientBuilder, json, apiKey, model);
+                    case "openai" ->
+                        new OpenAIProvider(properties.openai(), restClientBuilder, json, apiKey, model, generation);
+                    case "gemini" ->
+                        new GeminiProvider(properties.gemini(), restClientBuilder, json, apiKey, model, generation);
                     default -> new NoOpAIProvider();
                 };
     }
 
     /** Helpers cannot send implicitly. Only an approved request plan reaches main's transport. */
-    private record DesktopMetadataProvider(String name, String model) implements AIProvider {
+    private record DesktopMetadataProvider(String name, String model, AiGeneration generation) implements AIProvider {
         public boolean enabled() {
-            return "openai".equals(name) && AiDesktopGateway.MODEL.equals(model);
+            return "openai".equals(name) && AiSettingsService.validModel(model);
         }
 
         public String embeddingModel() {
@@ -73,7 +75,7 @@ public class AIProviderConfig {
             var stored = settings.getKey(userId);
             if (stored.isPresent()) {
                 AiSettingsService.StoredKey key = stored.get();
-                AIProvider provider = factory.create(key.provider(), key.apiKey(), key.model());
+                AIProvider provider = factory.create(key.provider(), key.apiKey(), key.model(), key.generation());
                 if (provider.enabled()) {
                     return new GuardedProvider(userId, key.revision(), provider, settings);
                 }
@@ -107,6 +109,11 @@ public class AIProviderConfig {
         @Override
         public String embeddingModel() {
             return delegate.embeddingModel();
+        }
+
+        @Override
+        public AiGeneration generation() {
+            return delegate.generation();
         }
 
         @Override

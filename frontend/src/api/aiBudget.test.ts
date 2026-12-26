@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { activateAiBudget, dollarsToMicroUsd, getAiBudget, microUsdToDollars, saveAiBudget, type AiBudgetView } from './aiBudget'
+import { activateAiBudget, formatTokens, getAiBudget, parseTokens, saveAiBudget, type AiBudgetView } from './aiBudget'
 
 const fetchMock = vi.fn()
 const budget: AiBudgetView = {
-  available: true, state: 'OFF', policyRevision: '7', activationToken: 'synthetic-activation-token', dailyLimitMicroUsd: '0', monthlyLimitMicroUsd: '0',
-  allDatesHeldMicroUsd: '0', dailySettledMicroUsd: '0', monthlySettledMicroUsd: '0', supportedModels: ['gpt-4o-mini-2024-07-18'],
+  available: true, state: 'OFF', policyRevision: '7', activationToken: 'synthetic-activation-token', dailyTokenLimit: '0', monthlyTokenLimit: '0',
+  heldTokens: '0', dailyUsedTokens: '0', monthlyUsedTokens: '0',
 }
 function path(input: RequestInfo | URL) {
   return new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost').pathname
@@ -17,31 +17,31 @@ function changes() { return fetchMock.mock.calls.filter(call => call[1]?.method 
 beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
 afterEach(() => { vi.unstubAllGlobals() })
 
-describe('exact dollar amounts', () => {
-  it('round trips zero, six decimals, unsafe JS integers and the database bigint maximum exactly', () => {
-    for (const [dollars, micro] of [
-      ['0', '0'], ['0.000001', '1'], ['1.000001', '1000001'], ['9007199254.740993', '9007199254740993'],
-      ['9223372036854.775807', '9223372036854775807'],
+describe('exact token amounts', () => {
+  it('round trips zero, grouped digits, unsafe JS integers and the database bigint maximum exactly', () => {
+    for (const [typed, tokens] of [
+      ['0', '0'], ['1', '1'], ['999', '999'], ['1,000', '1000'], ['200,000', '200000'],
+      ['9,007,199,254,740,993', '9007199254740993'], ['9,223,372,036,854,775,807', '9223372036854775807'],
     ]) {
-      expect(dollarsToMicroUsd(dollars)).toBe(micro)
-      expect(microUsdToDollars(micro)).toBe(dollars)
+      expect(parseTokens(typed)).toBe(tokens)
+      expect(parseTokens(tokens)).toBe(tokens)
+      expect(formatTokens(tokens)).toBe(typed)
     }
-    expect(dollarsToMicroUsd('1.230000')).toBe('1230000')
-    expect(microUsdToDollars('1230000')).toBe('1.23')
-    expect(microUsdToDollars('18446744073709551614')).toBe('18446744073709.551614')
+    expect(formatTokens('18446744073709551614')).toBe('18,446,744,073,709,551,614')
   })
 
-  it('rejects negative, exponent, grouping, rounding, noncanonical and overflowing amounts', () => {
-    for (const dollars of ['', '-0', '-1', '+1', '1e2', '1,000', '1.0000001', ' 1', '1 ', '1\n', '.5', '1.', '00', '01', 'NaN', 'Infinity', '9223372036854.775808']) {
-      expect(dollarsToMicroUsd(dollars), dollars).toBeNull()
+  it('rejects signs, decimals, exponents, misplaced grouping, noncanonical and overflowing amounts', () => {
+    for (const typed of ['', '-0', '-1', '+1', '1e2', '1.0', '1.5', '.5', '1.', ' 1', '1 ', '1\n', '1 000', '00', '01', '0,000', '01,000',
+      ',100', '100,', '1,00', '1,0000', '1000,000', '1,,000', '1,5', 'NaN', 'Infinity', '9223372036854775808', '9,223,372,036,854,775,808', '1'.repeat(200)]) {
+      expect(parseTokens(typed), typed).toBeNull()
     }
-    for (const micro of ['01', '-1', '1.1', '1e6', '1\n', '1'.repeat(129)]) expect(() => microUsdToDollars(micro)).toThrow()
+    for (const tokens of ['', '01', '-1', '1.1', '1e6', '1,000', '1\n', '1'.repeat(129)]) expect(() => formatTokens(tokens)).toThrow()
   })
 })
 
 describe('AI budget wire contract', () => {
   it('reads strings without normalizing large aggregate balances or activating', async () => {
-    const large = { ...budget, allDatesHeldMicroUsd: '18446744073709551614' }
+    const large = { ...budget, heldTokens: '18446744073709551614' }
     respond(large)
     await expect(getAiBudget()).resolves.toEqual(large)
     expect(changes()).toHaveLength(0)
@@ -57,25 +57,25 @@ describe('AI budget wire contract', () => {
   })
 
   it('saves exact limits and accepts reconciliation state without claiming activation', async () => {
-    const input = { expectedRevision: '7', dailyLimitMicroUsd: '9007199254740993', monthlyLimitMicroUsd: '9223372036854775807' }
+    const input = { expectedRevision: '7', dailyTokenLimit: '9007199254740993', monthlyTokenLimit: '9223372036854775807' }
     respond({ ...budget, ...input, policyRevision: '8', state: 'RECOVERY_REQUIRED' })
     await expect(saveAiBudget(input)).resolves.toMatchObject({ state: 'RECOVERY_REQUIRED', policyRevision: '8' })
     expect(changes()[0][1].method).toBe('PUT')
     expect(JSON.parse(changes()[0][1].body)).toEqual(input)
   })
 
-  for (const field of ['policyRevision', 'dailyLimitMicroUsd', 'monthlyLimitMicroUsd', 'allDatesHeldMicroUsd', 'dailySettledMicroUsd', 'monthlySettledMicroUsd']) {
+  for (const field of ['policyRevision', 'dailyTokenLimit', 'monthlyTokenLimit', 'heldTokens', 'dailyUsedTokens', 'monthlyUsedTokens']) {
     it(`rejects lossy numeric ${field} in a status response`, async () => {
       respond({ ...budget, [field]: 9007199254740992 })
       await expect(getAiBudget()).rejects.toMatchObject({ status: 502 })
     })
   }
 
-  it('rejects malformed status, unavailable READY, duplicate models and oversized values', async () => {
+  it('rejects malformed status, unavailable READY and oversized values', async () => {
     for (const invalid of [
       null, { ...budget, state: 'ON' }, { ...budget, available: false, state: 'READY' },
-      { ...budget, policyRevision: '01' }, { ...budget, dailyLimitMicroUsd: '9223372036854775808' },
-      { ...budget, allDatesHeldMicroUsd: '1'.repeat(129) }, { ...budget, supportedModels: ['x', 'x'] },
+      { ...budget, policyRevision: '01' }, { ...budget, dailyTokenLimit: '9223372036854775808' },
+      { ...budget, heldTokens: '1'.repeat(129) },
       { ...budget, activationToken: undefined }, { ...budget, activationToken: '' },
     ]) {
       respond(invalid)
@@ -84,10 +84,10 @@ describe('AI budget wire contract', () => {
   })
 
   it('rejects a save ACK that activates, loses exact limits, or does not advance revision', async () => {
-    const input = { expectedRevision: '7', dailyLimitMicroUsd: '1', monthlyLimitMicroUsd: '2' }
+    const input = { expectedRevision: '7', dailyTokenLimit: '1', monthlyTokenLimit: '2' }
     for (const invalid of [
       { state: 'READY', policyRevision: '8' }, { state: 'OFF', policyRevision: '7' },
-      { state: 'OFF', policyRevision: '8', dailyLimitMicroUsd: '0' },
+      { state: 'OFF', policyRevision: '8', dailyTokenLimit: '0' },
     ]) {
       respond({ ...budget, ...input, ...invalid })
       await expect(saveAiBudget(input)).rejects.toMatchObject({ status: 502 })
@@ -95,14 +95,14 @@ describe('AI budget wire contract', () => {
   })
 
   it('rejects invalid outbound amounts before any CSRF or mutation request', async () => {
-    await expect(saveAiBudget({ expectedRevision: '7', dailyLimitMicroUsd: '1e6', monthlyLimitMicroUsd: '0' })).rejects.toMatchObject({ status: 400 })
+    await expect(saveAiBudget({ expectedRevision: '7', dailyTokenLimit: '1e6', monthlyTokenLimit: '0' })).rejects.toMatchObject({ status: 400 })
     await expect(activateAiBudget('01', 'synthetic-activation-token')).rejects.toMatchObject({ status: 400 })
     await expect(activateAiBudget('7', '')).rejects.toMatchObject({ status: 400 })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   for (const [name, call] of [
-    ['save', () => saveAiBudget({ expectedRevision: '7', dailyLimitMicroUsd: '0', monthlyLimitMicroUsd: '0' })],
+    ['save', () => saveAiBudget({ expectedRevision: '7', dailyTokenLimit: '0', monthlyTokenLimit: '0' })],
     ['activate', () => activateAiBudget('7', 'synthetic-activation-token')],
   ] as const) {
     it(`does not replay ${name} after a CSRF 403`, async () => {

@@ -47,16 +47,14 @@ import tools.jackson.databind.json.JsonMapper;
             "app.token-enc-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
             "app.auth.pat-login-max-attempts=100",
             "app.ai.provider=openai",
-            "app.ai.openai.api-key=ENV_ONLY_SENTINEL",
-            "app.ai.openai.chat-model=gpt-4o-mini",
-            "app.ai.openai.chat-models=gpt-4o-mini"
+            "app.ai.openai.api-key=ENV_ONLY_SENTINEL"
         })
 @AutoConfigureRestTestClient
 @Import({TestcontainersConfiguration.class, AiConnectionStateIntegrationTest.Providers.class})
 @Timeout(20)
 class AiConnectionStateIntegrationTest {
     private static final FakeGithubApi GITHUB = new FakeGithubApi();
-    private static final String MODEL = "gpt-4o-mini";
+    private static final String MODEL = "synthetic-chat-model";
 
     @TempDir
     static Path root;
@@ -103,9 +101,6 @@ class AiConnectionStateIntegrationTest {
     private AiDispatchGate gate;
 
     @Autowired
-    private AiProperties properties;
-
-    @Autowired
     private ConfigurableEnvironment environment;
 
     private ResponseCookie session;
@@ -113,7 +108,6 @@ class AiConnectionStateIntegrationTest {
 
     @BeforeEach
     void loginAndResetOwnFixture() {
-        assertThat(properties.models("openai")).contains(MODEL);
         ResponseCookie csrf = csrf();
         var login = http.post()
                 .uri("/api/auth/pat")
@@ -185,7 +179,13 @@ class AiConnectionStateIntegrationTest {
     @Test
     void saveClearAndAFreshResolverKeepOffPreferencesWithoutEnvironmentFallback() {
         var saved = save("synthetic-explicit-key");
-        assertThat(saved).containsEntry("state", "ENABLED").containsEntry("keySet", true);
+        assertThat(saved)
+                .containsEntry("state", "ENABLED")
+                .containsEntry("keySet", true)
+                .containsEntry("reasoningEffort", "high")
+                .containsEntry("maxOutputTokens", 8192);
+        assertThat(get("/api/ai/settings")).isEqualTo(saved);
+        assertThat(resolver.resolve(userId).generation()).isEqualTo(new AiGeneration("high", 8192));
         assertThat(saved.toString()).doesNotContain("synthetic-explicit-key", "ENV_ONLY_SENTINEL");
         assertThat(get("/api/ai/status")).containsEntry("configured", true);
 
@@ -208,6 +208,74 @@ class AiConnectionStateIntegrationTest {
         assertThat(factory.probes.get()).isEqualTo(1);
         assertThat(factory.chats.get() + factory.embeddings.get() + factory.streams.get())
                 .isZero();
+    }
+
+    @Test
+    void noModelIsFilledInAndUnusableLimitsAreRefusedBeforeAnyProviderCall() {
+        for (Map<String, Object> patch : List.<Map<String, Object>>of(
+                Map.of("model", ""),
+                Map.of("model", "../models"),
+                Map.of("reasoningEffort", "extreme"),
+                Map.of("maxOutputTokens", 255),
+                Map.of("maxOutputTokens", 128001))) {
+            Map<String, Object> body = new java.util.HashMap<>(body("synthetic-key"));
+            body.putAll(patch);
+            change(HttpMethod.PUT, body, HttpStatus.BAD_REQUEST);
+        }
+        Map<String, Object> withoutLimit = new java.util.HashMap<>(body("synthetic-key"));
+        withoutLimit.remove("maxOutputTokens");
+        change(HttpMethod.PUT, withoutLimit, HttpStatus.BAD_REQUEST);
+        assertThat(get("/api/ai/settings")).isNull();
+        assertThat(factory.created.get()).isZero();
+    }
+
+    @Test
+    void theModelListUsesTheTypedOrSavedKeyAndStoresNothing() {
+        assertThat(problem(models(null, HttpStatus.BAD_REQUEST))).containsEntry("code", "AI_MODELS_KEY_REQUIRED");
+        assertThat(factory.created.get()).isZero();
+
+        List<?> typed = json.readValue(models("synthetic-typed-key", HttpStatus.OK), List.class);
+        assertThat(typed)
+                .isEqualTo(List.of(
+                        mapOf("id", "listed-by-synthetic-typed-key", "shutdownDate", null),
+                        mapOf("id", "retiring-model", "shutdownDate", "2027-01-14")));
+        assertThat(keyCount()).isZero();
+        assertThat(get("/api/ai/settings")).isNull();
+
+        save("synthetic-saved-key");
+        assertThat(new String(models("", HttpStatus.OK), java.nio.charset.StandardCharsets.UTF_8))
+                .contains("listed-by-synthetic-saved-key");
+        assertThat(factory.chats.get() + factory.embeddings.get() + factory.streams.get())
+                .isZero();
+    }
+
+    private static Map<String, Object> mapOf(String key, Object value, String otherKey, Object otherValue) {
+        Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put(key, value);
+        map.put(otherKey, otherValue);
+        return map;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> problem(byte[] bytes) {
+        return json.readValue(bytes, Map.class);
+    }
+
+    private byte[] models(String key, HttpStatus expected) {
+        ResponseCookie csrf = csrf();
+        return http.post()
+                .uri("/api/ai/settings/models")
+                .contentType(MediaType.APPLICATION_JSON)
+                .cookie("SESSION", session.getValue())
+                .cookie("XSRF-TOKEN", csrf.getValue())
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .body(mapOf("provider", "openai", "apiKey", key))
+                .exchange()
+                .expectStatus()
+                .isEqualTo(expected)
+                .expectBody()
+                .returnResult()
+                .getResponseBodyContent();
     }
 
     @ParameterizedTest
@@ -302,7 +370,7 @@ class AiConnectionStateIntegrationTest {
         Block block = new Block("synthetic-slow-key");
         factory.probeBlock = block;
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var pending = executor.submit(() -> settings.set(userId, "openai", MODEL, block.key));
+            var pending = executor.submit(() -> settings.set(userId, "openai", MODEL, null, 4096, block.key));
             try {
                 assertThat(block.entered.await(5, TimeUnit.SECONDS)).isTrue();
                 var cleared = change(HttpMethod.DELETE, null, HttpStatus.OK);
@@ -324,7 +392,7 @@ class AiConnectionStateIntegrationTest {
         Block block = new Block("synthetic-older-key");
         factory.probeBlock = block;
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var older = executor.submit(() -> settings.set(userId, "openai", MODEL, block.key));
+            var older = executor.submit(() -> settings.set(userId, "openai", MODEL, null, 4096, block.key));
             try {
                 assertThat(block.entered.await(5, TimeUnit.SECONDS)).isTrue();
                 save("synthetic-newer-key");
@@ -396,7 +464,7 @@ class AiConnectionStateIntegrationTest {
                 Long.class,
                 System.nanoTime(),
                 "other-" + System.nanoTime());
-        settings.set(other, "openai", MODEL, "synthetic-other-key");
+        settings.set(other, "openai", MODEL, null, 4096, "synthetic-other-key");
 
         http.delete()
                 .uri("/api/ai/settings")
@@ -423,8 +491,18 @@ class AiConnectionStateIntegrationTest {
         return change(HttpMethod.PUT, body(key), HttpStatus.OK);
     }
 
-    private Map<String, String> body(String key) {
-        return Map.of("provider", "openai", "model", MODEL, "apiKey", key);
+    private Map<String, Object> body(String key) {
+        return Map.of(
+                "provider",
+                "openai",
+                "model",
+                MODEL,
+                "reasoningEffort",
+                "high",
+                "maxOutputTokens",
+                8192,
+                "apiKey",
+                key);
     }
 
     @SuppressWarnings("unchecked")
@@ -522,7 +600,7 @@ class AiConnectionStateIntegrationTest {
         }
 
         @Override
-        public AIProvider create(String provider, String key, String model) {
+        public AIProvider create(String provider, String key, String model, AiGeneration generation) {
             if (key == null || key.equals("ENV_ONLY_SENTINEL"))
                 throw new AssertionError("environment fallback reached factory");
             created.incrementAndGet();
@@ -545,6 +623,16 @@ class AiConnectionStateIntegrationTest {
                 @Override
                 public String embeddingModel() {
                     return "synthetic-embedding";
+                }
+
+                @Override
+                public AiGeneration generation() {
+                    return generation;
+                }
+
+                @Override
+                public List<Model> models() {
+                    return List.of(new Model("listed-by-" + key, null), new Model("retiring-model", "2027-01-14"));
                 }
 
                 @Override

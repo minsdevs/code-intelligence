@@ -16,7 +16,7 @@ function plan(): AiRequestPlanResponse {
     snapshotId: 7, provider: 'mock', model: 'mock-model', intent: 'EXPLAIN',
     contextItems: [{ id: 'VIEW:code', type: 'VIEW', label: 'code', charCount: 12, masked: false, fileRefs: [] }],
     fileRefs: [], systemPrompt: 'Full system prompt', userPrompt: 'Full user prompt',
-    payloadSha256: 'a'.repeat(64), costStatus: 'UNAVAILABLE',
+    payloadSha256: 'a'.repeat(64), tokenStatus: 'UNAVAILABLE',
   }
 }
 
@@ -62,7 +62,7 @@ describe('AI request plans and one-use stream transport', () => {
 
   for (const invalid of [
     { ...plan(), systemPrompt: undefined },
-    { ...plan(), costStatus: 'RESERVED' },
+    { ...plan(), tokenStatus: 'RESERVED' },
     { ...plan(), contextItems: [{ id: 'SOURCE:x', type: 'SOURCE', label: 'x', charCount: 5, masked: false }] },
   ]) {
     it('rejects incomplete or unsupported confirmation content', async () => {
@@ -71,6 +71,13 @@ describe('AI request plans and one-use stream transport', () => {
       expect(postedPaths()).toEqual(['/api/projects/7/ai/request-plan'])
     })
   }
+
+  it('keeps the code and reason of a provider refusal received before the stream starts', async () => {
+    respond(() => Response.json({ detail: 'Synthetic refusal', code: 'AI_PROVIDER_REJECTED', reason: 'REASONING_EFFORT' }, { status: 422 }))
+    await expect(askAiStream(7, { ...body, requestPlanToken: 'synthetic-plan' }, vi.fn()))
+      .rejects.toMatchObject({ status: 422, message: 'Synthetic refusal', code: 'AI_PROVIDER_REJECTED', reason: 'REASONING_EFFORT' })
+    expect(postedPaths()).toEqual(['/api/projects/7/ai/ask/stream'])
+  })
 
   for (const [label, response] of [
     ['missing response body', () => new Response(null, { status: 200 })],
@@ -130,34 +137,37 @@ describe('AI request plans and one-use stream transport', () => {
   })
 })
 
-describe('strict cost confirmation data', () => {
-  const cost = {
-    reservedMicroUsd: '9007199254740993', inputTokenUpperBound: '128000', outputTokenMax: '2048',
-    priceVersion: 'synthetic-price-v1', validUntil: '2099-01-01T00:00:00Z', policyRevision: '7',
+describe('strict token confirmation data', () => {
+  const tokens = {
+    reservedTokens: '9007199254740993', inputTokenUpperBound: '9007199254738945', outputTokenMax: '2048',
+    policyRevision: '7', reasoningEffort: 'high', validUntil: '2099-01-01T00:00:00Z',
   }
 
-  it('preserves the maximum reservation and token bounds as exact strings', async () => {
-    const priced = { ...plan(), costStatus: 'AVAILABLE', cost }
-    respond(() => Response.json(priced))
-    await expect(createAiRequestPlan(7, body)).resolves.toEqual(priced)
-    expect(postedPaths()).toEqual(['/api/projects/7/ai/request-plan'])
-  })
+  for (const reasoningEffort of ['high', null]) {
+    it(`preserves the reservation and token bounds as exact strings (reasoningEffort=${reasoningEffort})`, async () => {
+      const reserved = { ...plan(), tokenStatus: 'AVAILABLE', tokens: { ...tokens, reasoningEffort } }
+      respond(() => Response.json(reserved))
+      await expect(createAiRequestPlan(7, body)).resolves.toEqual(reserved)
+      expect(postedPaths()).toEqual(['/api/projects/7/ai/request-plan'])
+    })
+  }
 
   for (const invalid of [
-    null, { ...cost, reservedMicroUsd: 9007199254740992 }, { ...cost, reservedMicroUsd: '01' },
-    { ...cost, inputTokenUpperBound: '128000.0' }, { ...cost, outputTokenMax: '-1' },
-    { ...cost, priceVersion: '' }, { ...cost, validUntil: 'not-a-date' }, { ...cost, policyRevision: undefined },
-    { ...cost, validUntil: '2099-01-01' }, { ...cost, validUntil: '2099-02-31T00:00:00Z' },
+    null, { ...tokens, reservedTokens: 9007199254740992 }, { ...tokens, reservedTokens: '01' }, { ...tokens, reservedTokens: '2048' },
+    { ...tokens, inputTokenUpperBound: '128000.0' }, { ...tokens, outputTokenMax: '-1' },
+    { ...tokens, reasoningEffort: undefined }, { ...tokens, reasoningEffort: 'extreme' },
+    { ...tokens, validUntil: 'not-a-date' }, { ...tokens, policyRevision: undefined },
+    { ...tokens, validUntil: '2099-01-01' }, { ...tokens, validUntil: '2099-02-31T00:00:00Z' },
   ]) {
-    it('rejects missing, lossy or incomplete AVAILABLE cost fields', async () => {
-      respond(() => Response.json({ ...plan(), costStatus: 'AVAILABLE', cost: invalid }))
+    it('rejects missing, lossy or incomplete AVAILABLE token fields', async () => {
+      respond(() => Response.json({ ...plan(), tokenStatus: 'AVAILABLE', tokens: invalid }))
       await expect(createAiRequestPlan(7, body)).rejects.toMatchObject({ status: 502 })
       expect(postedPaths()).toEqual(['/api/projects/7/ai/request-plan'])
     })
   }
 
-  it('rejects a contradictory UNAVAILABLE plan carrying a cost', async () => {
-    respond(() => Response.json({ ...plan(), cost }))
+  it('rejects a contradictory UNAVAILABLE plan carrying a reservation', async () => {
+    respond(() => Response.json({ ...plan(), tokens }))
     await expect(createAiRequestPlan(7, body)).rejects.toMatchObject({ status: 502 })
   })
 })

@@ -154,6 +154,11 @@ const MIGRATIONS = [
     "version": 30,
     "filename": "V30__file_capability_outcomes.sql",
     "sha256": "32a33a000a3ada4475fbd4b7c72bd24789a7feff8c7053e58072e9133c12978e"
+  },
+  {
+    "version": 31,
+    "filename": "V31__ai_token_limits.sql",
+    "sha256": "4c9ead5e52bfd9149661cf990267d3da082d21979fca21b117dd4cc88bb95ac6"
   }
 ];
 
@@ -674,6 +679,11 @@ const TABLE_DEFINITIONS = [
     ["created_at", "timestamptz", false, "none", "keep"],
     ["updated_at", "timestamptz", false, "none", "keep"],
   ]],
+  ["user_ai_generation_settings", "data", [
+    ["user_id", "bigint", false, "none", "keep"],
+    ["reasoning_effort", "text", true, "none", "keep"],
+    ["max_output_tokens", "integer", false, "none", "keep"],
+  ]],
   // V25 rows are historical financial obligations/diagnostics, never activation capabilities.
   // Preserve all selected evidence for conservative merge; no receipt can release debt here.
   ["ai_budget_gate", "budget-diagnostic", [
@@ -780,13 +790,18 @@ const TABLES = new Map(TABLE_DEFINITIONS.map(([name, kind, columns]) => [name, {
   names: Object.freeze(columns.filter(column => column[4] === 'keep').map(column => column[0])),
 }]));
 
-// The only legacy readers are the reviewed V29, V27 and V26 inventories. Export stays V30.
-// V30 adds only the file_capability_outcomes table, V28 only indexes and V29 only nullable columns of
-// excluded tables, so V27 and V29 rows project unchanged into V30 (the new table stays empty).
-const V30_TABLES = ['file_capability_outcomes'];
-const V29_TABLES = new Map([...TABLES].filter(([name]) => !V30_TABLES.includes(name)));
+// The only legacy readers are the reviewed V30, V29, V27 and V26 inventories. Export stays V31.
+// V31 adds only the user_ai_generation_settings table, V30 only file_capability_outcomes, V28 only indexes and
+// V29 only nullable columns of excluded tables, so V27, V29 and V30 rows project unchanged into V31. A table
+// added after the archive's inventory restores empty.
+const TABLE_ADDED_IN = deepFreeze({ file_capability_outcomes: 30, user_ai_generation_settings: 31 });
+const presentIn = (name, version) => !Object.hasOwn(TABLE_ADDED_IN, name) || TABLE_ADDED_IN[name] <= version;
+const V30_TABLES = new Map([...TABLES].filter(([name]) => presentIn(name, 30)));
+const REVIEWED_V30_SCHEMA = deepFreeze({ migrations: MIGRATIONS.slice(0, 30),
+  tables: REVIEWED_SCHEMA.tables.filter(t => presentIn(t.name, 30)) });
+const V29_TABLES = new Map([...TABLES].filter(([name]) => presentIn(name, 29)));
 const REVIEWED_V29_SCHEMA = deepFreeze({ migrations: MIGRATIONS.slice(0, 29),
-  tables: REVIEWED_SCHEMA.tables.filter(t => !V30_TABLES.includes(t.name)) });
+  tables: REVIEWED_SCHEMA.tables.filter(t => presentIn(t.name, 29)) });
 const SCOPE_TABLES = ['local_source_approvals', 'job_local_source_inputs'];
 const V27_TABLES = new Map([...V29_TABLES].map(([name, table]) => [name, SCOPE_TABLES.includes(name)
   ? { ...table, columns: table.columns.filter(c => c[0] !== 'scope') } : table]));
@@ -806,7 +821,7 @@ const REVIEWED_V26_SCHEMA = deepFreeze({ migrations: MIGRATIONS.slice(0, 26),
     t.name === 'files' ? { ...t, columns: t.columns.filter(c => !OUTCOME_COLUMNS.includes(c.name)) } : t),
 });
 const LEGACY_SCHEMAS = new Map([[26, [REVIEWED_V26_SCHEMA, V26_TABLES]], [27, [REVIEWED_V27_SCHEMA, V27_TABLES]],
-  [29, [REVIEWED_V29_SCHEMA, V29_TABLES]]]);
+  [29, [REVIEWED_V29_SCHEMA, V29_TABLES]], [30, [REVIEWED_V30_SCHEMA, V30_TABLES]]]);
 function upgradeV26FileRow(row) {
   const values = exactRecord(row, V26_TABLES.get('files').names, 'INVALID_ROW');
   return projectRow('files', { ...Object.fromEntries(values), analysis_status: 'LEGACY_UNMEASURED',
@@ -818,9 +833,9 @@ function createBackupRestorePolicy(schema) {
   const legacy = LEGACY_SCHEMAS.get(arrayValues(root.get('migrations'), 'SCHEMA_MISMATCH', MIGRATIONS.length).length);
   validateSchema(schema, legacy ? legacy[0].migrations : MIGRATIONS, legacy ? legacy[1] : TABLES);
   if (!legacy) return Object.freeze({ ...createBackupExportPolicy(schema), schema: REVIEWED_SCHEMA });
-  // V27, V29 and V30 select the same columns of the same tables; the inventories differ only by excluded-table
-  // columns (V29) and the V30-only table, which a legacy archive cannot carry.
-  if (legacy[0] === REVIEWED_V27_SCHEMA || legacy[0] === REVIEWED_V29_SCHEMA) {
+  // V27 and later select the same columns of the same tables; the inventories differ only by excluded-table
+  // columns (V29) and the tables added in V30 and V31, which an older archive cannot carry.
+  if (legacy[0] !== REVIEWED_V26_SCHEMA) {
     const tables = legacy[1];
     return Object.freeze({ schema: legacy[0],
       columnsFor(name) { const t = tables.get(name); if (!t) fail('TABLE_UNKNOWN'); return t.names; },
@@ -847,6 +862,7 @@ const ENUMS = deepFreeze({
   'files.analysis_status': ['LEGACY_UNMEASURED', 'UNMEASURED', 'TARGETED', 'SUCCESS', 'PARTIAL', 'FAILED', 'UNSUPPORTED'],
   'file_capability_outcomes.capability': ['S', 'C', 'F', 'X'],
   'file_capability_outcomes.status': ['TARGETED', 'SUCCESS', 'PARTIAL', 'FAILED', 'UNSUPPORTED', 'UNMEASURED'],
+  'user_ai_generation_settings.reasoning_effort': ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   'analysis_jobs.type': ['IMPORT', 'REANALYZE'],
   'analysis_jobs.status': ['QUEUED', 'RUNNING', 'CANCELLING', 'DONE', 'FAILED', 'CANCELLED'],
   'analysis_job_steps.status': ['PENDING', 'RUNNING', 'DONE', 'FAILED', 'SKIPPED'],
@@ -1101,6 +1117,7 @@ function validateRowState(table, values) {
       || (table === 'analysis_job_steps' && values.status === 'RUNNING')) fail('ACTIVE_JOB');
   if (table === 'users' && ((values.identity_type === 'LOCAL') !== (values.github_id === null))) fail();
   if (table === 'user_ai_preferences' && values.model !== null && values.provider === null) fail();
+  if (table === 'user_ai_generation_settings' && (values.max_output_tokens < 256 || values.max_output_tokens > 128000)) fail();
   if (table === 'projects' && values.current_generation_id !== null && values.current_snapshot_id === null) fail();
   if (table === 'snapshots' && ![0, 1].includes(values.source_contract_version)) fail();
   if (table === 'snapshot_inventory_measurements') {
@@ -1200,4 +1217,4 @@ function createBackupExportPolicy(schemaInventory) {
   });
 }
 
-module.exports = Object.freeze({ createBackupExportPolicy, createBackupRestorePolicy, upgradeV26FileRow, REVIEWED_SCHEMA, REVIEWED_V29_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA, POLICY_LIMITS, BackupExportPolicyError });
+module.exports = Object.freeze({ createBackupExportPolicy, createBackupRestorePolicy, upgradeV26FileRow, REVIEWED_SCHEMA, TABLE_ADDED_IN, REVIEWED_V30_SCHEMA, REVIEWED_V29_SCHEMA, REVIEWED_V27_SCHEMA, REVIEWED_V26_SCHEMA, POLICY_LIMITS, BackupExportPolicyError });

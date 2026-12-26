@@ -29,7 +29,6 @@ public class AiPreviewService {
             int totalChars,
             int estimatedInputTokens,
             int estimatedOutputTokens,
-            double estimatedCostUsd,
             String provider,
             String model,
             int maskedSecrets,
@@ -104,11 +103,10 @@ public class AiPreviewService {
         String providerName = provider.enabled() ? provider.name() : aiProperties.resolvedProvider();
         String modelName = provider.enabled() ? provider.model() : "";
 
-        // Token and cost estimation
+        // Token estimation
         int totalChars = text.length();
         int estimatedInputTokens = totalChars / 4;
         int estimatedOutputTokens = Math.min(4096, (int) (estimatedInputTokens * 0.3));
-        double cost = estimateCost(providerName, estimatedInputTokens, estimatedOutputTokens);
 
         return new AiPreviewResponse(
                 items,
@@ -116,7 +114,6 @@ public class AiPreviewService {
                 totalChars,
                 estimatedInputTokens,
                 estimatedOutputTokens,
-                cost,
                 providerName,
                 modelName,
                 maskedSecrets,
@@ -132,13 +129,5 @@ public class AiPreviewService {
             count++;
         }
         return count;
-    }
-
-    double estimateCost(String provider, int inputTokens, int outputTokens) {
-        return switch (provider == null ? "" : provider.toLowerCase()) {
-            case "gemini" -> inputTokens * 0.075 / 1_000_000.0 + outputTokens * 0.30 / 1_000_000.0;
-            default -> // OpenAI pricing as default
-                inputTokens * 0.15 / 1_000_000.0 + outputTokens * 0.60 / 1_000_000.0;
-        };
     }
 }

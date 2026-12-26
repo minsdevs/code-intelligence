@@ -3,8 +3,11 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { getMe } from '../../api/auth'
 import GithubConnectControl from './GithubConnectControl'
 import { getAiStatus } from '../../api/ai'
-import { AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, budgetAllowsRequests, getAiBudget } from '../../api/aiBudget'
-import { clearAiSettings, getAiModels, getAiSettings, saveAiSettings } from '../../api/aiSettings'
+import { AI_BUDGET_MUTATION_KEY, AI_BUDGET_QUERY_KEY, budgetAllowsRequests, getAiBudget, parseTokens } from '../../api/aiBudget'
+import {
+  clearAiSettings, getAiSettings, isReasoningEffort, loadAiModels, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, REASONING_EFFORTS, saveAiSettings,
+  type AiSettingInput,
+} from '../../api/aiSettings'
 import { ApiError, UnauthorizedError } from '../../api/client'
 import type { AiStatus } from '../../api/types'
 import { disconnectGithub, getGithubConnection } from '../../api/desktopAuth'
@@ -15,8 +18,20 @@ import AiBudgetSettings from './AiBudgetSettings'
 
 const PROVIDERS = ['openai', 'gemini'] as const
 type AiSettingsAction =
-  | { action: 'save'; provider: 'openai' | 'gemini'; model: string }
+  | { action: 'save'; setting: AiSettingInput }
   | { action: 'clear' }
+
+const MODELS_ERROR_KEYS = new Map([
+  ['AI_MODELS_KEY_REQUIRED', 'settings.modelsKeyRequired'],
+  ['AI_MODELS_KEY_REJECTED', 'settings.modelsKeyRejected'],
+])
+
+/** Provider/transport errors may echo request content; do not cache their detail/cause. */
+function withoutDetail(error: unknown, message: string): Error {
+  if (error instanceof UnauthorizedError) return new UnauthorizedError(message)
+  if (!(error instanceof ApiError)) return new Error(message)
+  return new ApiError(error.status, message, MODELS_ERROR_KEYS.has(error.code ?? '') ? error.code : undefined)
+}
 
 export default function SettingsPage() {
   const { t, lang, setLang } = useI18n()
@@ -25,6 +40,8 @@ export default function SettingsPage() {
 
   const [providerOverride, setProviderOverride] = useState<'openai' | 'gemini' | null>(null)
   const [modelOverride, setModelOverride] = useState<string | null>(null)
+  const [effortOverride, setEffortOverride] = useState<string | null>(null)
+  const [outputTokensOverride, setOutputTokensOverride] = useState<string | null>(null)
   const [apiKey, setApiKey] = useState('')
   const [disconnectConfirm, setDisconnectConfirm] = useState(false)
   const [switchAccount, setSwitchAccount] = useState(false)
@@ -34,7 +51,28 @@ export default function SettingsPage() {
   const [restoreIncompatible, setRestoreIncompatible] = useState(false)
   const settingsActionInProgress = useRef(false)
   const submittedApiKey = useRef<string | null>(null)
-  useEffect(() => () => { submittedApiKey.current = null }, [])
+  const modelsApiKey = useRef<string | null>(null)
+  useEffect(() => () => { submittedApiKey.current = null; modelsApiKey.current = null }, [])
+  const modelsMutation = useMutation({
+    mutationFn: async (requestedProvider: 'openai' | 'gemini') => {
+      // Same private transfer as a save: the key never enters variables, data or errors.
+      const key = modelsApiKey.current
+      modelsApiKey.current = null
+      try {
+        if (key === null) throw new Error('No pending AI model list request.')
+        return await loadAiModels(requestedProvider, key)
+      } catch (error) {
+        throw withoutDetail(error, 'AI model list request failed.')
+      }
+    },
+    retry: false,
+  })
+  // A list and an unsaved choice from it belong to one provider and key.
+  const dropModels = () => {
+    modelsApiKey.current = null
+    modelsMutation.reset()
+    setModelOverride(null)
+  }
   const settingsMutation = useMutation({
     mutationFn: async (input: AiSettingsAction) => {
       // Mutation records outlive their observer. Transfer the key privately, never through
@@ -44,14 +82,9 @@ export default function SettingsPage() {
       try {
         if (input.action === 'clear') return await clearAiSettings()
         if (key === null) throw new Error('No pending AI key submission.')
-        return await saveAiSettings(input.provider, input.model, key)
+        return await saveAiSettings(input.setting, key)
       } catch (error) {
-        // Provider/transport errors may echo request content; do not cache their detail/cause.
-        const message = 'AI settings request failed.'
-        if (error instanceof UnauthorizedError) throw new UnauthorizedError(message)
-        if (error instanceof ApiError) throw new ApiError(error.status, message)
-        // eslint-disable-next-line preserve-caught-error -- A cached cause could retain the raw provider key.
-        throw new Error(message)
+        throw withoutDetail(error, 'AI settings request failed.')
       } finally {
         submittedApiKey.current = null
       }
@@ -66,7 +99,9 @@ export default function SettingsPage() {
       queryClient.setQueryData(['ai-settings'], view)
       setApiKey('')
       setProviderOverride(view.provider)
-      setModelOverride(view.model)
+      setModelOverride(null)
+      setEffortOverride(null)
+      setOutputTokensOverride(null)
       if (view.state !== 'ENABLED') {
         queryClient.setQueryData<AiStatus>(['ai-status'], (previous) => previous
           ? { ...previous, configured: false }
@@ -77,11 +112,14 @@ export default function SettingsPage() {
         queryClient.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }),
       ])
     },
-    onError: () => Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['ai-settings'] }),
-      queryClient.invalidateQueries({ queryKey: ['ai-status'] }),
-      queryClient.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }),
-    ]),
+    onError: () => {
+      dropModels()
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ai-settings'] }),
+        queryClient.invalidateQueries({ queryKey: ['ai-status'] }),
+        queryClient.invalidateQueries({ queryKey: AI_BUDGET_QUERY_KEY }),
+      ])
+    },
     onSettled: () => {
       submittedApiKey.current = null
       setApiKey('')
@@ -111,12 +149,6 @@ export default function SettingsPage() {
   const saved = settingsQuery.data
   const provider = providerOverride ?? saved?.provider ?? 'openai'
   const providers = desktopBudget ? (['openai'] as const) : PROVIDERS
-  const modelsQuery = useQuery({
-    queryKey: ['ai-models', provider],
-    queryFn: () => getAiModels(provider),
-    enabled: !settingsPending,
-    retry: false,
-  })
   const githubQuery = useQuery({
     queryKey: ['github-connection'],
     queryFn: getGithubConnection,
@@ -139,7 +171,9 @@ export default function SettingsPage() {
     retry: false,
   })
   const error = queryError(statusQuery.error)
-  const modelsError = queryError(modelsQuery.error)
+  const modelsError = modelsMutation.error
+    ? t(MODELS_ERROR_KEYS.get((modelsMutation.error instanceof ApiError && modelsMutation.error.code) || '') ?? 'settings.modelsUnavailable')
+    : null
   const status = statusQuery.data
   const desktopAiUnavailable = status?.blockedReason === 'DESKTOP_AI_SAFETY_UNAVAILABLE'
   const budgetReadReady = budgetQuery.isSuccess && !budgetQuery.isFetching && !budgetPending
@@ -153,17 +187,20 @@ export default function SettingsPage() {
             : budgetQuery.data?.available && budgetQuery.data.state === 'OFF' ? 'settings.off'
               : budgetQuery.data?.available && budgetQuery.data.state === 'RECOVERY_REQUIRED' ? 'settings.budgetRecovery'
                 : aiAvailable ? 'settings.available' : 'settings.disabled'
-  const model =
-    modelOverride ??
-    (saved?.provider === provider ? saved.model : undefined) ??
-    modelsQuery.data?.[0]?.id ??
-    ''
+  const models = modelsMutation.data
+  const model = modelOverride ?? (saved?.provider === provider ? saved.model : null) ?? ''
+  const effort = effortOverride ?? saved?.reasoningEffort ?? ''
+  const outputTokensInput = outputTokensOverride ?? String(saved?.maxOutputTokens ?? 4096)
+  const outputTokens = Number(parseTokens(outputTokensInput) ?? NaN)
+  const outputTokensValid = outputTokens >= MIN_OUTPUT_TOKENS && outputTokens <= MAX_OUTPUT_TOKENS
   const settingsUnavailable = settingsPending || budgetPending || settingsQuery.isPending || settingsQuery.isFetching || settingsQuery.isError
   const editingUnavailable = settingsUnavailable || !statusQuery.isSuccess || statusQuery.isFetching || desktopAiUnavailable
   const canReuseKey = saved?.state === 'ENABLED' && saved.keySet && saved.provider === provider
-  const listedModel = modelsQuery.data?.some((entry) => entry.id === model) ?? false
-  const canSave = !editingUnavailable && !modelsQuery.isPending && !modelsQuery.isError
-    && listedModel && Boolean(apiKey.trim() || canReuseKey)
+  const hasKey = Boolean(apiKey.trim() || canReuseKey)
+  const canLoadModels = !editingUnavailable && !modelsMutation.isPending && hasKey
+  const listedModel = models?.find((entry) => entry.id === model)
+  // A saved model may be saved again without a list; a loaded list must contain the model.
+  const canSave = !editingUnavailable && model !== '' && (!models || Boolean(listedModel)) && outputTokensValid && hasKey
   const blockedState = saved?.state === 'OFF' || saved?.state === 'RECONNECT_REQUIRED'
   const previousRequests = saved && Number.isSafeInteger(saved.activeRequests) && saved.activeRequests > 0
     ? saved.activeRequests
@@ -243,7 +280,16 @@ export default function SettingsPage() {
     settingsActionInProgress.current = true
     submittedApiKey.current = apiKey
     setApiKey('')
-    settingsMutation.mutate({ action: 'save', provider, model })
+    settingsMutation.mutate({
+      action: 'save',
+      setting: { provider, model, reasoningEffort: isReasoningEffort(effort) ? effort : null, maxOutputTokens: outputTokens },
+    })
+  }
+
+  function onLoadModels() {
+    if (!canLoadModels || modelsApiKey.current !== null) return
+    modelsApiKey.current = apiKey
+    modelsMutation.mutate(provider)
   }
 
   function onClear() {
@@ -251,6 +297,7 @@ export default function SettingsPage() {
     settingsActionInProgress.current = true
     submittedApiKey.current = null
     setApiKey('')
+    dropModels()
     settingsMutation.mutate({ action: 'clear' })
   }
 
@@ -414,7 +461,7 @@ export default function SettingsPage() {
                 disabled={editingUnavailable}
                 onChange={(event) => {
                   setProviderOverride(event.target.value as 'openai' | 'gemini')
-                  setModelOverride(null)
+                  dropModels()
                 }}
                 className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink"
               >
@@ -427,37 +474,6 @@ export default function SettingsPage() {
               </select>
             </label>
             <label className="block text-[12px] text-ink-muted">
-              {t('settings.model')}
-              <select
-                value={model}
-                onChange={(event) => setModelOverride(event.target.value)}
-                disabled={editingUnavailable || modelsQuery.isLoading || modelsQuery.isError}
-                className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink disabled:opacity-60"
-              >
-                {modelsQuery.data?.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.id}
-                  </option>
-                ))}
-                {model && !listedModel && <option value={model} disabled>{model}</option>}
-              </select>
-            </label>
-            {model && !listedModel && modelsQuery.isSuccess && (
-              <p className="text-[12px] text-ink-muted">{t('settings.modelUnavailable')}</p>
-            )}
-            {modelsError && (
-              <div className="text-[12px] text-danger">
-                <p role="alert">{modelsError}</p>
-                <button
-                  type="button"
-                  onClick={() => void modelsQuery.refetch()}
-                  className="mt-1 rounded-md border border-line-strong px-2 py-1 text-ink hover:bg-surface-2"
-                >
-                  {t('settings.retryModels')}
-                </button>
-              </div>
-            )}
-            <label className="block text-[12px] text-ink-muted">
               {t('settings.apiKey')}
               <input
                 type="password"
@@ -465,12 +481,89 @@ export default function SettingsPage() {
                 maxLength={4096}
                 value={apiKey}
                 disabled={editingUnavailable}
-                onChange={(event) => setApiKey(event.target.value)}
+                onChange={(event) => { setApiKey(event.target.value); dropModels() }}
                 placeholder={t('settings.apiKeyPlaceholder')}
                 aria-label={t('settings.apiKey')}
                 className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink placeholder:text-ink-faint"
               />
             </label>
+            <div className="text-[12px] text-ink-muted">
+              <button
+                type="button"
+                onClick={onLoadModels}
+                disabled={!canLoadModels}
+                className="rounded-md border border-line-strong px-3 py-1.5 text-[13px] text-ink hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {t(modelsMutation.isPending ? 'settings.modelsLoading' : 'settings.loadModels')}
+              </button>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-faint">{t('settings.loadModelsHint')}</p>
+              {modelsError && <p role="alert" className="mt-1 text-danger">{modelsError}</p>}
+              {models?.length === 0 && <p role="status" className="mt-1">{t('settings.modelsEmpty')}</p>}
+            </div>
+            <label className="block text-[12px] text-ink-muted">
+              {t('settings.model')}
+              <select
+                value={model}
+                onChange={(event) => setModelOverride(event.target.value)}
+                disabled={editingUnavailable}
+                className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink disabled:opacity-60"
+              >
+                {!model && <option value="" disabled>{t('settings.modelPlaceholder')}</option>}
+                {models?.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.shutdownDate
+                      ? `${entry.id} (${t('settings.modelShutdown').replace('{date}', entry.shutdownDate)})`
+                      : entry.id}
+                  </option>
+                ))}
+                {model && !listedModel && <option value={model} disabled={Boolean(models)}>{model}</option>}
+              </select>
+            </label>
+            {model && models && !listedModel && (
+              <p role="status" className="text-[12px] text-ink-muted">{t('settings.modelUnavailable')}</p>
+            )}
+            {listedModel?.shutdownDate && (
+              <p role="status" className="text-[12px] text-warn">
+                {t('settings.modelShutdownNote').replace('{date}', listedModel.shutdownDate)}
+              </p>
+            )}
+            <div>
+              <label className="block text-[12px] text-ink-muted">
+                {t('settings.reasoningEffort')}
+                <select
+                  value={effort}
+                  onChange={(event) => setEffortOverride(event.target.value)}
+                  disabled={editingUnavailable}
+                  aria-describedby="ai-reasoning-hint"
+                  className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink disabled:opacity-60"
+                >
+                  <option value="">{t('settings.reasoningDefault')}</option>
+                  {REASONING_EFFORTS.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p id="ai-reasoning-hint" className="mt-1 text-[11px] leading-relaxed text-ink-faint">{t('settings.reasoningHint')}</p>
+            </div>
+            <div>
+              <label className="block text-[12px] text-ink-muted">
+                {t('settings.maxOutputTokens')}
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={7}
+                  value={outputTokensInput}
+                  disabled={editingUnavailable}
+                  onChange={(event) => setOutputTokensOverride(event.target.value)}
+                  aria-describedby="ai-output-hint"
+                  className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-[13px] text-ink"
+                />
+              </label>
+              <p id="ai-output-hint" className="mt-1 text-[11px] leading-relaxed text-ink-faint">{t('settings.maxOutputTokensHint')}</p>
+              {!outputTokensValid && <p role="alert" className="mt-1 text-[12px] text-danger">{t('settings.maxOutputTokensInvalid')}</p>}
+            </div>
             {saveError && (
               <p role="alert" className="text-[12px] text-danger">
                 {saveError}
@@ -482,7 +575,7 @@ export default function SettingsPage() {
                 disabled={!canSave}
                 className="rounded-md bg-accent px-3 py-1.5 text-[13px] font-medium text-surface-0 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {settingsPending && settingsMutation.variables?.action === 'save' ? t('settings.saving') : t('settings.saveKey')}
+                {settingsPending && settingsMutation.variables?.action === 'save' ? t('settings.saving') : t('settings.save')}
               </button>
               <button
                 type="button"

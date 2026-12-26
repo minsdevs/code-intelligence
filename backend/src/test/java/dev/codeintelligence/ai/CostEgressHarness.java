@@ -83,10 +83,14 @@ abstract class CostEgressHarness {
     static final String TOKEN_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     static final String SOURCE = "src/App.java";
     static final String SOURCE_TEXT = "class App { String value = \"approved-desktop-source\"; }\n";
-    /** ceil((128000 * 0.15 + 2048 * 0.60) * 1.10) micro-USD with the pinned production catalog. */
-    static final long RESERVATION = 22_472;
-    /** ceil(60 * 0.15 + 40 * 0.075 + 50 * 0.60) micro-USD for the fake provider's default usage. */
-    static final long ACTUAL = 42;
+    /** Any id from the provider's list works: the product has no built-in model. */
+    static final String MODEL = "synthetic-chat-model";
+
+    static final int MAX_OUTPUT_TOKENS = 2048;
+    /** Allowance for message framing on top of one token per request byte. */
+    static final int FRAMING_TOKENS = 1024;
+    /** prompt_tokens 100 + completion_tokens 50 reported by the fake provider. */
+    static final long ACTUAL = 150;
 
     @DynamicPropertySource
     static void freshInstallation(DynamicPropertyRegistry registry) {
@@ -134,7 +138,15 @@ abstract class CostEgressHarness {
         Map<String, Object> settings = success(request(
                 "PUT",
                 "/api/ai/settings",
-                Map.of("provider", "openai", "model", AiDesktopGateway.MODEL, "apiKey", SYNTHETIC_KEY)));
+                Map.of(
+                        "provider",
+                        "openai",
+                        "model",
+                        MODEL,
+                        "maxOutputTokens",
+                        MAX_OUTPUT_TOKENS,
+                        "apiKey",
+                        SYNTHETIC_KEY)));
         assertThat(settings).containsEntry("state", "ENABLED").containsEntry("keySet", true);
         assertThat(json.writeValueAsString(settings)).doesNotContain(SYNTHETIC_KEY);
         return settings;
@@ -159,7 +171,7 @@ abstract class CostEgressHarness {
         return success(request(
                 "PUT",
                 "/api/ai/budget",
-                Map.of("expectedRevision", revision, "dailyLimitMicroUsd", daily, "monthlyLimitMicroUsd", monthly)));
+                Map.of("expectedRevision", revision, "dailyTokenLimit", daily, "monthlyTokenLimit", monthly)));
     }
 
     Map<String, Object> activate(Map<String, Object> budget) throws Exception {
@@ -181,18 +193,23 @@ abstract class CostEgressHarness {
     Map<String, Object> reactivate() throws Exception {
         Map<String, Object> current = success(request("GET", "/api/ai/budget", null));
         if (current.get("activationToken") == null)
-            current = configure(current.get("policyRevision"), (String) current.get("dailyLimitMicroUsd"), (String)
-                    current.get("monthlyLimitMicroUsd"));
+            current = configure(current.get("policyRevision"), (String) current.get("dailyTokenLimit"), (String)
+                    current.get("monthlyTokenLimit"));
         return activate(current);
     }
 
     Money money() throws Exception {
         Map<String, Object> budget = success(request("GET", "/api/ai/budget", null));
         return new Money(
-                Long.parseLong((String) budget.get("allDatesHeldMicroUsd")),
-                Long.parseLong((String) budget.get("dailySettledMicroUsd")),
-                Long.parseLong((String) budget.get("monthlySettledMicroUsd")),
+                Long.parseLong((String) budget.get("heldTokens")),
+                Long.parseLong((String) budget.get("dailyUsedTokens")),
+                Long.parseLong((String) budget.get("monthlyUsedTokens")),
                 (String) budget.get("state"));
+    }
+
+    /** Tokens held for this approval: one per request byte, the framing allowance and the whole output cap. */
+    static long reserved(Map<String, Object> plan) {
+        return Long.parseLong((String) ((Map<?, ?>) plan.get("tokens")).get("reservedTokens"));
     }
 
     record Money(long held, long dailySettled, long monthlySettled, String state) {}
@@ -381,7 +398,7 @@ abstract class CostEgressHarness {
         return main.exchange("STATUS", Map.of()).get("aiOff").asBoolean();
     }
 
-    /** PG and the journal agree on one request's identity, state and integer microUSD amounts. */
+    /** PG and the journal agree on one request's identity, state and integer token amounts. */
     void assertObligation(String requestId, String status, long reserved, Long actual) {
         Map<String, Object> row = requestRow(requestId);
         assertThat(row)
