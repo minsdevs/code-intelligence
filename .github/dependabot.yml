@@ -4,6 +4,13 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    # backend/build.gradle.kts keeps both Jackson families on their reviewed minor line.
+    # Patch releases and security updates still arrive.
+    ignore:
+      - dependency-name: "com.fasterxml.jackson:jackson-bom"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tools.jackson:jackson-bom"
+        update-types: ["version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types:
