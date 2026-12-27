@@ -1,6 +1,7 @@
 package dev.codeintelligence.project;
 
 import dev.codeintelligence.common.AppProperties;
+import dev.codeintelligence.common.PrivateGitObjects;
 import dev.codeintelligence.common.SourceAccess;
 import dev.codeintelligence.common.WindowsStorage;
 import jakarta.annotation.PreDestroy;
@@ -43,7 +44,6 @@ import java.util.regex.Pattern;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheBuilder;
 import org.eclipse.jgit.dircache.DirCacheEntry;
-import org.eclipse.jgit.internal.storage.file.ObjectDirectory;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.Constants;
@@ -52,7 +52,6 @@ import org.eclipse.jgit.lib.ObjectDatabase;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.lib.PersonIdent;
-import org.eclipse.jgit.util.FS;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -632,12 +631,7 @@ public final class RetainedRunWorkspace implements AutoCloseable {
                         .getBytes(StandardCharsets.UTF_8),
                 false);
         writeFresh(git.resolve("HEAD"), "ref: refs/heads/snapshot\n".getBytes(StandardCharsets.UTF_8), false);
-        try (ObjectDatabase objects = new ObjectDirectory(
-                new Config(),
-                git.resolve("objects").toFile(),
-                null,
-                FS.DETECTED,
-                git.resolve("shallow").toFile())) {
+        try (ObjectDatabase objects = PrivateGitObjects.open(git, new Config())) {
             objects.create();
             try (ObjectInserter inserter = objects.newInserter()) {
                 List<DirCacheEntry> entries = new ArrayList<>(manifest.fileCount());

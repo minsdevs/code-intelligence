@@ -2,6 +2,7 @@ package dev.codeintelligence.backup;
 
 import static dev.codeintelligence.backup.SourceProtocol.*;
 
+import dev.codeintelligence.common.PrivateGitObjects;
 import dev.codeintelligence.common.SourceAccess;
 import dev.codeintelligence.common.WindowsStorage;
 import java.io.DataInputStream;
@@ -35,7 +36,6 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheEntry;
 import org.eclipse.jgit.errors.MissingObjectException;
-import org.eclipse.jgit.internal.storage.file.ObjectDirectory;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.Constants;
@@ -782,12 +782,7 @@ public final class BackupSourceWorker {
     private static ObjectDatabase objectDatabase(Path git) throws IOException {
         Config config = new Config();
         config.setBoolean("core", null, "fsyncObjectFiles", true);
-        return new ObjectDirectory(
-                config,
-                git.resolve("objects").toFile(),
-                null,
-                FS.DETECTED,
-                git.resolve("shallow").toFile());
+        return PrivateGitObjects.open(git, config);
     }
 
     record Receipt(String selectionSha256, int objectCount, long totalObjectBytes, String objectsSha256) {

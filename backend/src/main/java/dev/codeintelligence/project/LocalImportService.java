@@ -2,6 +2,7 @@ package dev.codeintelligence.project;
 
 import dev.codeintelligence.common.AnalysisProperties;
 import dev.codeintelligence.common.AppProperties;
+import dev.codeintelligence.common.PrivateGitObjects;
 import dev.codeintelligence.common.SourceAccess;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -31,7 +32,6 @@ import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
-import org.eclipse.jgit.util.FS;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -376,12 +376,7 @@ public class LocalImportService {
                 git.resolve("HEAD"), "ref: refs/heads/snapshot\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         // ObjectDirectory accepts a plain, parentless Config. Unlike Git.init/open/add/commit,
         // it does not load ambient user/system config or execute hooks, clean filters or attributes.
-        try (ObjectDirectory objects = new ObjectDirectory(
-                new Config(),
-                git.resolve("objects").toFile(),
-                null,
-                FS.DETECTED,
-                git.resolve("shallow").toFile())) {
+        try (ObjectDirectory objects = PrivateGitObjects.open(git, new Config())) {
             objects.create();
             // A fresh database has no earlier objects to probe; flush one pack before publishing HEAD.
             try (var inserter = objects.newPackInserter()) {

@@ -91,6 +91,38 @@ class SecurityGitImportExecutionTest {
     }
 
     @Test
+    void userConfiguredReftableDefaultDoesNotChangeHowAManagedCloneStoresRefs() throws Exception {
+        Path origin = workRepository("ref-format", Map.of("README.md", "first\n"));
+        try (Git git = Git.open(origin.toFile())) {
+            git.tag().setName("v1").setAnnotated(false).call();
+        }
+        installUserConfig("[init]\n\tdefaultRefFormat = reftable\n");
+
+        Path target = reposRoot.resolve("15");
+        GitCloneService.CloneResult first =
+                service.cloneOrFetch(target, origin.toUri().toString(), null, null);
+
+        Path git = target.resolve(".git");
+        assertThat(git.resolve("reftable")).doesNotExist();
+        assertThat(git.resolve("HEAD")).hasContent("ref: refs/heads/main");
+        assertThat(Files.readString(git.resolve("config"))).doesNotContainIgnoringCase("refstorage");
+        assertThat(first.branch()).isEqualTo("main");
+        try (Git clone = Git.open(target.toFile())) {
+            assertThat(clone.getRepository().getRefDatabase().getRefs())
+                    .extracting(org.eclipse.jgit.lib.Ref::getName)
+                    .contains("HEAD", "refs/heads/main", "refs/remotes/origin/main", "refs/tags/v1");
+        }
+
+        commit(origin, Map.of("README.md", "second\n"));
+        GitCloneService.CloneResult second =
+                service.cloneOrFetch(target, origin.toUri().toString(), null, "main");
+
+        assertThat(second.headSha()).isNotEqualTo(first.headSha());
+        assertThat(target.resolve("README.md")).hasContent("second");
+        assertThat(git.resolve("reftable")).doesNotExist();
+    }
+
+    @Test
     void submodulesAreRecordedButNeverClonedOrCheckedOut() throws Exception {
         Path nested = workRepository("nested", Map.of("payload.txt", "submodule payload must stay remote\n"));
         Path origin = workRepository("outer", Map.of("README.md", "outer\n"));
