@@ -12,18 +12,18 @@ const hosted = () => ({ GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-host
   NATIVE_ACCEPTANCE_CONSENT: 'disposable-hosted-os', GITHUB_SHA: 'a'.repeat(40),
   CODE_INTELLIGENCE_BUILD_SEQUENCE: '123', RUNNER_TEMP: os.tmpdir(), GITHUB_WORKSPACE: os.tmpdir() });
 
-test('host JDK selection accepts only checksum-bound Temurin 21 macOS archives', () => {
-  const valid = { vendor: 'eclipse', version: { major: 21 }, binary: {
+test('host JDK selection accepts only checksum-bound Temurin 25 macOS archives', () => {
+  const valid = { vendor: 'eclipse', version: { major: 25 }, binary: {
     architecture: 'aarch64', os: 'mac', image_type: 'jdk', jvm_impl: 'hotspot', package: {
-      name: 'OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.12.1_1.tar.gz', checksum: 'a'.repeat(64),
-      link: 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/archive.tar.gz'
+      name: 'OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz', checksum: 'a'.repeat(64),
+      link: 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/archive.tar.gz'
     }
   } };
   assert.deepEqual(selectAdoptiumPackage([valid]), {
     name: valid.binary.package.name, checksum: valid.binary.package.checksum, link: valid.binary.package.link
   });
   for (const patch of [
-    { version: { major: 22 } }, { vendor: 'other' },
+    { version: { major: 21 } }, { version: { major: 26 } }, { vendor: 'other' },
     { binary: { ...valid.binary, architecture: 'x64' } },
     { binary: { ...valid.binary, package: { ...valid.binary.package, checksum: 'latest' } } },
     { binary: { ...valid.binary, package: { ...valid.binary.package, name: '../jdk.tar.gz' } } },

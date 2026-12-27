@@ -159,7 +159,7 @@ function exchangeProbe(child, input, mode, { signal, diagnostic = () => {}, now 
 }
 
 function probe(t, socketPath, request, mode = 'normal') {
-  assert.ok(process.env.JAVA_HOME, 'Native AF_UNIX acceptance requires Java 21 JAVA_HOME');
+  assert.ok(process.env.JAVA_HOME, 'Native AF_UNIX acceptance requires Java 25 JAVA_HOME');
   assert.ok(['normal', 'hold', 'extra'].includes(mode));
   if (t.signal.aborted) throw Object.assign(new Error('WINDOWS_JAVA_PROBE_ABORTED'), { code: 'WINDOWS_JAVA_PROBE_ABORTED' });
   const child = spawn(path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'),
@@ -232,7 +232,7 @@ test('Java fixture whole-test abort terminates its owned peer and startup exit s
   assert.equal(startup.writes.length, 0); assert.equal(startup.timers[0].cleared, true);
 });
 
-test('real Windows AF_UNIX interoperates with Java21 FIN/EOF, Unicode, full-size source frames and AI channel auth',
+test('real Windows AF_UNIX interoperates with Java25 FIN/EOF, Unicode, full-size source frames and AI channel auth',
   { skip: !native, timeout: 90000 }, async t => {
     const boundary = createWindowsBoundary(runtime);
     assert.ok(process.env.RUNNER_TEMP, 'Native AF_UNIX acceptance requires a short private RUNNER_TEMP');

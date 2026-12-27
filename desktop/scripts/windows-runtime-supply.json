@@ -12,9 +12,9 @@
     "license": "PostgreSQL"
   },
   "jdk": {
-    "version": "21.0.8+9",
-    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.8%2B9/OpenJDK21U-jdk_x64_windows_hotspot_21.0.8_9.zip",
-    "sha256": "5dbb74a4edda94c2aae97a1e30f448db0ad9023a9466fe31a8c68377d9dfbac4",
+    "version": "25.0.5.1+2",
+    "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip",
+    "sha256": "849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b",
     "license": "GPL-2.0-with-classpath-exception and bundled dependency licenses"
   },
   "garnet": {

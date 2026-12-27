@@ -13,8 +13,10 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.ResetCommand;
 import org.eclipse.jgit.api.TransportConfigCallback;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.internal.storage.file.FileRepository;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.RefStorageFormat;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.TransportHttp;
@@ -63,6 +65,7 @@ public class GitCloneService {
                 command.setBranch(Constants.R_HEADS + branch);
             }
             try (Git git = command.call()) {
+                keepRefsInFiles(git.getRepository());
                 disableFilterDrivers(git.getRepository());
                 git.reset()
                         .setMode(ResetCommand.ResetType.HARD)
@@ -191,6 +194,18 @@ public class GitCloneService {
         Path attributes = repository.getDirectory().toPath().resolve(Constants.INFO_ATTRIBUTES);
         Files.createDirectories(attributes.getParent());
         Files.writeString(attributes, NO_FILTER_ATTRIBUTES, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * JGit 8 lets the user's own {@code init.defaultRefFormat} or {@code GIT_DEFAULT_REF_FORMAT}
+     * choose how a new repository stores its refs, and {@link CloneCommand} cannot override that.
+     * A managed clone must not vary with personal Git settings, so it always keeps plain ref files;
+     * this does nothing when the clone already uses them.
+     */
+    private static void keepRefsInFiles(Repository repository) throws IOException {
+        if (repository instanceof FileRepository files) {
+            files.convertRefStorage(RefStorageFormat.FILES, false, false);
+        }
     }
 
     static final String NO_FILTER_ATTRIBUTES = "* -filter\n";

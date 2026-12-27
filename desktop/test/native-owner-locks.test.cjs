@@ -37,11 +37,11 @@ const fingerprint = bytes => { const result = crypto.createHash('sha256').update
 test.before(async () => {
   compiled = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ci-backup-resume-lock-compile-'));
   let javaHome = process.env.JAVA_HOME;
-  if (!javaHome && process.platform === 'darwin') javaHome = (await execFile('/usr/libexec/java_home', ['-v', '21'])).stdout.trim();
+  if (!javaHome && process.platform === 'darwin') javaHome = (await execFile('/usr/libexec/java_home', ['-v', '25'])).stdout.trim();
   javaPath = javaHome ? path.join(javaHome, 'bin/java') : (await execFile('which', ['java'])).stdout.trim();
   const javac = javaHome ? path.join(javaHome, 'bin/javac') : 'javac';
   const jar = javaHome ? path.join(javaHome, 'bin/jar') : 'jar';
-  await execFile(javac, ['--release', '21', '-Xlint:all', '-d', compiled,
+  await execFile(javac, ['--release', '25', '-Xlint:all', '-d', compiled,
     path.join(repo, 'backend/src/main/java/dev/codeintelligence/desktop/NativeLeaseWorker.java')]);
   jarPath = path.join(compiled, 'native-lease.jar');
   await execFile(jar, ['--create', '--file', jarPath, '--main-class', 'dev.codeintelligence.desktop.NativeLeaseWorker', '-C', compiled, 'dev']);

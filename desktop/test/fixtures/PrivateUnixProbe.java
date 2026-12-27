@@ -5,11 +5,11 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-/** Disposable Java 21 peer for the real Windows AF_UNIX bridge tests. */
+/** Disposable Java 25 peer for the real Windows AF_UNIX bridge tests. */
 class PrivateUnixProbe {
     private static String connectReason(Exception error) {
         if (error instanceof java.nio.file.InvalidPathException) return "INVALID_PATH";
-        // OpenJDK 21 Windows NET_ThrowNew uses fixed Winsock messages. Match whole
+        // OpenJDK 25 Windows NET_ThrowNew uses fixed Winsock messages. Match whole
         // strings only; never copy exception text (which may contain a path).
         return switch (String.valueOf(error.getMessage())) {
             case "Permission denied: connect" -> "ACCESS_DENIED";

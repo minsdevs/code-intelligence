@@ -191,7 +191,7 @@ async function provision(destination) {
   const closure = collectLibraries(runtime);
   writeJson(path.join(runtime, 'linux-provenance.json'), { format: 1, platform: 'linux', arch: 'x64', minimumGlibc: '2.35',
     sources: SUPPLIES, ...closure, recipes: { postgres: 'source/openssl/no-readline/no-icu/no-zlib',
-      pgvector: 'source/OPTFLAGS=', redis: 'source/BUILD_TLS=yes/MALLOC=libc', jre: 'Temurin21/jlink', libraries: 'dpkg/readelf/patchelf-relative-rpath' } });
+      pgvector: 'source/OPTFLAGS=', redis: 'source/BUILD_TLS=yes/MALLOC=libc', jre: 'Temurin25/jlink', libraries: 'dpkg/readelf/patchelf-relative-rpath' } });
   require('./linux-runtime-policy.cjs').verifyLinuxRuntime({ root: runtime,
     provenance: JSON.parse(fs.readFileSync(path.join(runtime, 'linux-provenance.json'))) });
   writeJson(path.join(destination, 'supply.json'), { format: 1, platform: 'linux', arch: 'x64', jdk, runtime, sources: SUPPLIES });

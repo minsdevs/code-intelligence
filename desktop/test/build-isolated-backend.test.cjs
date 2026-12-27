@@ -30,7 +30,7 @@ function fixture(t, options = {}) {
   write(sourceRoot, 'backend/gradle/wrapper/gradle-wrapper.properties',
     `distributionUrl=https\\://services.gradle.org/distributions/gradle-${options.wrapperVersion || '9.7.0'}-bin.zip\n`);
   const javaHome = path.join(root, 'jdk');
-  write(javaHome, 'release', `JAVA_VERSION="${options.javaVersion || '21.0.8'}"\n`);
+  write(javaHome, 'release', `JAVA_VERSION="${options.javaVersion || '25.0.5.1'}"\n`);
   const java = write(javaHome, 'bin/java', 'synthetic non-launchable Java fixture\n', 0o700);
   const gradleDistribution = path.join(root, 'gradle-9.7.0');
   write(gradleDistribution, 'lib/gradle-gradle-cli-main-9.7.0.jar', jarBytes);
@@ -95,7 +95,7 @@ test('backend build uses explicit Java, offline Gradle and private JVM homes wit
   assert.equal(f.copies[1].to, path.join(f.plan.paths.gradleHome, 'caches/modules-2'));
   assert.equal(f.copies[1].options.skipLocks, true);
   assert.equal(fs.readFileSync(f.java, 'utf8'), 'synthetic non-launchable Java fixture\n');
-  assert.equal(result.status, 'BACKEND_BOOTJAR_PASSED'); assert.equal(result.javaMajor, 21);
+  assert.equal(result.status, 'BACKEND_BOOTJAR_PASSED'); assert.equal(result.javaMajor, 25);
   assert.equal(result.gradleVersion, '9.7.0'); assert.equal(result.offline, true);
   assert.equal(result.bootJarSha256, crypto.createHash('sha256').update(jarBytes).digest('hex'));
   assert.equal(result.frontendArchiveReadbackVerified, false);
@@ -106,7 +106,7 @@ test('backend build uses explicit Java, offline Gradle and private JVM homes wit
 
 test('wrong Java or Gradle distribution versions refuse before dependency copies or Java invocation', t => {
   for (const [options, code] of [
-    [{ javaVersion: '17.0.12' }, 'BACKEND_BUILD_JAVA_21_REQUIRED'],
+    [{ javaVersion: '21.0.12' }, 'BACKEND_BUILD_JAVA_25_REQUIRED'],
     [{ wrapperVersion: '9.6.0' }, 'BACKEND_BUILD_DISTRIBUTION_INVALID'],
     [{ wrapperVersion: 'not-a-version' }, 'BACKEND_BUILD_GRADLE_VERSION_INVALID'],
   ]) {

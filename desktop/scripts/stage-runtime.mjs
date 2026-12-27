@@ -304,7 +304,7 @@ if (adapterIsolation.adapterIsolationMode(packageMetadata) === 'xpc-required') {
   fs.rmSync(guardStageDestination(analyzerStage), { recursive: true });
 }
 
-const javaHome = process.env.JAVA_HOME || output('/usr/libexec/java_home', ['-v', '21']);
+const javaHome = process.env.JAVA_HOME || output('/usr/libexec/java_home', ['-v', '25']);
 const jlink = path.join(javaHome, 'bin', 'jlink');
 exec(jlink, [
   '--add-modules',

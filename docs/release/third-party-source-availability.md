@@ -13,20 +13,22 @@ corresponding source, which is what a source-availability statement has to name:
 
 | Field | Value |
 | --- | --- |
-| Vendor / build | Eclipse Adoptium, `Temurin-21.0.12+8` (`21.0.12+8-LTS`) |
-| Binary archive | `OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.12_8.tar.gz`, 200,069,721 bytes, SHA-256 `021d629349ebc12a409faa517b837ec80ceee8f58a5ac85c788ecad07ca6881c` |
-| Binary URL | <https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.12_8.tar.gz> |
-| Corresponding source (tag) | <https://github.com/adoptium/jdk21u/tree/04806bcb1d50> (`SOURCE=".:git:04806bcb1d50"` in the JDK `release` file) |
-| Corresponding source (archive) | <https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk-sources_21.0.12_8.tar.gz> |
-| Build scripts | <https://github.com/adoptium/temurin-build> at `e6ba7dec3d07654074559310376a3ae89da5f4ac` |
-| Licence texts in the bundle | `Contents/Resources/runtime/jre/legal/` (78 files, included in the generated third-party notices) |
+| Vendor / build | Eclipse Adoptium, `Temurin-25.0.5.1+2` (`25.0.5.1+2-LTS`) |
+| Binary archive | `OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz`, 136,452,381 bytes, SHA-256 `248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b`, equal to the checksum Adoptium publishes beside the archive |
+| Binary URL | <https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz> |
+| Corresponding source (tag) | <https://github.com/adoptium/jdk25u/tree/1513e3f76ff3> (`SOURCE=".:git:1513e3f76ff3"` in the JDK `release` file) |
+| Corresponding source (archive) | <https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz> |
+| Build scripts | <https://github.com/adoptium/temurin-build> at `8d9fd6fa96e5066571a13823b07c2934e5958d8b` |
+| Licence texts in the bundle | `Contents/Resources/runtime/jre/legal/` (85 files in a jlink image of this JDK) |
 
-Binding of the bundled image to this JDK is recorded in `docs/audit/supply-chain-fixes-2026-10-07.md`
-("JRE supply record"): identical files apart from the staging `@rpath` rewrite and the ad-hoc signature;
-`sbom-jre-supply.cjs` re-checks the vendor and version witnesses of every candidate.
+`docs/audit/supply-chain-fixes-2026-10-07.md` ("JRE supply record") compared a bundled image with its JDK
+for the previous runtime, Temurin 21.0.12+8: identical files apart from the staging `@rpath` rewrite and the
+ad-hoc signature. That comparison has not been repeated for Temurin 25. `sbom-jre-supply.cjs` re-checks the
+vendor and version witnesses of every candidate. The generated notices in `desktop/build/third-party-notices/`
+still describe an earlier candidate with the Java 21 runtime and must be regenerated from the next one.
 
 **Proposed notice text (for counsel review, not adopted):** "This application includes a runtime built
-from Eclipse Temurin 21.0.12+8 (OpenJDK, GPL-2.0-only WITH Classpath-exception-2.0). The complete
+from Eclipse Temurin 25.0.5.1+2 (OpenJDK, GPL-2.0-only WITH Classpath-exception-2.0). The complete
 corresponding source is published by the Eclipse Adoptium project at the tag and archive URLs above;
 the publisher of this application will also provide it on request for three years from distribution."
 The publisher name, the request channel and whether the archive is mirrored by the publisher are open

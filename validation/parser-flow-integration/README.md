@@ -3,12 +3,12 @@
 This opt-in runner verifies the current analyzer HTTP → PostgreSQL job → Redis/SSE path.
 It is separate from Gradle, npm's default tests, Electron and the quarantined guardian tests.
 It requires explicitly authorized local Docker/loopback access, already cached
-`pgvector/pgvector:pg16` and `redis:7-alpine`, an existing JDK 21, the current backend dependency
+`pgvector/pgvector:pg16` and `redis:7-alpine`, an existing JDK 25, the current backend dependency
 JAR directory, and the analyzer's already installed locked dependencies. It never installs,
 pulls, uploads, opens a browser, uses Keychain or mounts user data.
 
 ```sh
-node validation/parser-flow-integration/prepare.mjs /absolute/jdk21/home /absolute/backend-dependency-jars
+node validation/parser-flow-integration/prepare.mjs /absolute/jdk25/home /absolute/backend-dependency-jars
 # Use the fresh root printed by prepare, exactly once:
 node /private/tmp/ci-parser-flow-EXAMPLE/run.mjs /private/tmp/ci-parser-flow-EXAMPLE
 ```

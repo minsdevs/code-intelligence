@@ -161,7 +161,7 @@ function options(argv) {
     }
     if (cursor === path.dirname(cursor)) break;
   }
-  if (!/^JAVA_VERSION="21(?:\.|\")/m.test(read(path.join(parsed.java, 'release'), 65536).toString())) fail('JDK_21_REQUIRED');
+  if (!/^JAVA_VERSION="25(?:\.|\")/m.test(read(path.join(parsed.java, 'release'), 65536).toString())) fail('JDK_25_REQUIRED');
   return parsed;
 }
 async function main() {

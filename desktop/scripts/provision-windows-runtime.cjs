@@ -57,7 +57,8 @@ async function provision(destination) {
     extractZip(bytes, target, select);
   };
   const jdk = path.join(destination, 'jdk'), pg = path.join(destination, 'postgres-build'), vector = path.join(destination, 'vector-source');
-  await unpack('jdk', jdk, name => name.startsWith('jdk-21.0.8+9/') ? name.slice('jdk-21.0.8+9/'.length) : null);
+  const jdkPrefix = `jdk-${SUPPLIES.jdk.version}/`;
+  await unpack('jdk', jdk, name => name.startsWith(jdkPrefix) ? name.slice(jdkPrefix.length) : null);
   await unpack('postgres', pg, name => /^pgsql\/(?:bin|lib|include|share|doc)\//.test(name) ? name.slice(6) : null);
   await unpack('pgvector', vector, name => name.startsWith('pgvector-0.8.1/') ? name.slice(15) : null);
   const dotnet = path.join(destination, 'dotnet-sdk'), garnet = path.join(destination, 'garnet-source');
@@ -187,7 +188,7 @@ async function provision(destination) {
   }
   validateClosure(entries);
   phase = 'publish-metadata';
-  const provenance = { format: 1, sources, files, nuget, recipes: { garnet: 'net10.0/win-x64/self-contained/PublishSingleFile=false/PublishReadyToRun=false/RollForward=Disable', pgvector: 'MSVC x64 nmake Makefile.win PGROOT=pinned-PG16.10', jre: 'Temurin21 jlink' } };
+  const provenance = { format: 1, sources, files, nuget, recipes: { garnet: 'net10.0/win-x64/self-contained/PublishSingleFile=false/PublishReadyToRun=false/RollForward=Disable', pgvector: 'MSVC x64 nmake Makefile.win PGROOT=pinned-PG16.10', jre: 'Temurin25 jlink' } };
   writeJson(path.join(runtime, 'windows-provenance.json'), provenance);
   writeJson(path.join(destination, 'supply.json'), { format: 1, platform: 'win32', arch: 'x64', jdk, runtime, sources: SUPPLIES, toolchain: toolchain.pin });
   return { jdk, runtime };

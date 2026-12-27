@@ -7,8 +7,8 @@
 // rewrites and signing), so archive-to-image identity is not claimed here.
 const RECORD_VENDOR = 'Eclipse Adoptium';
 
-// Adoptium release naming, e.g. 21.0.12+8 ->
-// .../jdk-21.0.12%2B8/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.12_8.tar.gz
+// Adoptium release naming, e.g. 25.0.5.1+2 ->
+// .../jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz
 function releaseUrl(version, asset) {
   const [feature] = version.split('.');
   return `https://github.com/adoptium/temurin${feature}-binaries/releases/download/jdk-${version.replace('+', '%2B')}/OpenJDK${feature}U-${asset}_${version.replace('+', '_')}.tar.gz`;
@@ -17,7 +17,7 @@ function releaseUrl(version, asset) {
 function validateRecord(record) {
   const errors = [];
   const check = (ok, field) => { if (!ok && !errors.includes(field)) errors.push(field); };
-  const version = typeof record?.version === 'string' && /^21\.[0-9]+\.[0-9]+\+[0-9]+$/.test(record.version) ? record.version : null;
+  const version = typeof record?.version === 'string' && /^25\.[0-9]+\.[0-9]+(?:\.[0-9]+)?\+[0-9]+$/.test(record.version) ? record.version : null;
   check(record?.vendor === RECORD_VENDOR, 'vendor');
   check(version, 'version');
   check(version && record.fullVersion === `${version}-LTS`, 'fullVersion');
@@ -27,7 +27,7 @@ function validateRecord(record) {
   check(Number.isSafeInteger(record?.bytes) && record.bytes > 0, 'bytes');
   check(typeof record?.checksumSource === 'string' && record.checksumSource.length >= 20, 'checksumSource');
   check(typeof record?.sourceRevision === 'string' && /^[a-f0-9]{12,40}$/.test(record.sourceRevision), 'sourceRevision');
-  check(typeof record?.sourceRevision === 'string' && record.sourceUrl === `https://github.com/adoptium/jdk21u/tree/${record.sourceRevision}`, 'sourceUrl');
+  check(typeof record?.sourceRevision === 'string' && record.sourceUrl === `https://github.com/adoptium/jdk25u/tree/${record.sourceRevision}`, 'sourceUrl');
   check(version && record.sourceArchiveUrl === releaseUrl(version, 'jdk-sources'), 'sourceArchiveUrl');
   check(record?.license === 'GPL-2.0-only WITH Classpath-exception-2.0', 'license');
   return errors;

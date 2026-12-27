@@ -178,7 +178,7 @@ function verifyWindowsRuntime({ root, manifest, provenance, supplies }) {
       || claim.sources.some(source => !provenance.sources[source]) || typeof claim.method !== 'string') fail('UNVERIFIED_NATIVE_DEPENDENCY', name);
   }
   const release = fs.readFileSync(path.join(root, 'jre', 'release'), 'utf8');
-  if (!/^JAVA_VERSION="21(?:\.|\")/m.test(release)) fail('JAVA_MAJOR_MISMATCH');
+  if (!/^JAVA_VERSION="25(?:\.|\")/m.test(release)) fail('JAVA_MAJOR_MISMATCH');
   let options;
   try { options = JSON.parse(fs.readFileSync(path.join(root, 'cache/GarnetServer.runtimeconfig.json'), 'utf8')).runtimeOptions; } catch { fail('CACHE_SELF_CONTAINED_REQUIRED'); }
   if (!options || options.tfm !== 'net10.0' || options.framework || options.frameworks || (options.rollForward !== undefined && options.rollForward !== 'Disable')

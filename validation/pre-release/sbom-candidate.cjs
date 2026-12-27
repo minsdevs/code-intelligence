@@ -369,7 +369,7 @@ async function analyse({ repo, appRelative, resolvedMaven, gradleCache, electron
   // Every OpenJDK libjvm carries "Oracle Corporation" as java.vm.specification.vendor,
   // so only distributor names count; an Oracle-built JDK therefore stays unidentified.
   const vendor = uniqueWitness(jvm, /(Eclipse Adoptium|Azul Systems, Inc\.|Amazon\.com Inc\.|Microsoft|BellSoft)/g);
-  const build = uniqueWitness(jvm, /\b(21\.[0-9]+\.[0-9]+\+[0-9]+(?:-LTS)?)\b/g);
+  const build = uniqueWitness(jvm, /\b(25\.[0-9]+\.[0-9]+(?:\.[0-9]+)?\+[0-9]+(?:-LTS)?)\b/g);
   const legalFiles = files.filter(item => item.rel.startsWith(runtime + 'jre/legal/'));
   const thirdPartyMd = [...new Set(legalFiles.filter(item => item.rel.endsWith('.md')).map(item => path.posix.basename(item.rel, '.md')))].sort();
   component('temurin-jre', { kind: 'jre', type: 'platform', name: 'eclipse-temurin-jre (jlink image)', version: build.value || javaVersion, policy: 'temurin-jre',

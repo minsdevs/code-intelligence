@@ -13,7 +13,7 @@ upstream checksum publications. The pgvector digest was measured from the HTTPS
 archive at the resolved v0.8.7 commit; it is **not a maintainer-signed checksum**.
 The lock records the URLs, hashes and this distinction.
 
-This lock covers those four C source inputs. JDK 21, the Apple SDK/compiler,
+This lock covers those four C source inputs. JDK 25, the Apple SDK/compiler,
 Node, Electron and npm dependencies remain separately identified inputs. Fixed
 archives alone do not prove reproducible binary bytes or minimum-OS support.
 
@@ -48,7 +48,7 @@ run; provisioning checks its temporary root again. Each download checks immediat
 archive headroom. Keep additional working margin before attempting a full build.
 
 The actual build remains the existing `desktop/scripts/native-acceptance-host.cjs`
-entrypoint, with the explicitly verified JDK21 supplied in `JAVA_HOME`. It can
+entrypoint, with the explicitly verified JDK25 supplied in `JAVA_HOME`. It can
 download and build, create isolated credentials, sign validation binaries ad hoc
 and launch the validation application. It is **not** a preflight command. Review
 its current scope before executing; do not run it while the preflight is blocked.

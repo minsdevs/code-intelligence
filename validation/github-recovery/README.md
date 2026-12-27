@@ -18,7 +18,7 @@ private inside the ignored run directory; do not commit these directories.
 Build `frontend/dist` and `backend/build/libs/backend-0.0.1-SNAPSHOT.jar` from the
 same reviewed source first. Frontend development dependencies must include the
 locked Playwright version and an already installed Chromium. Use an explicitly
-verified JDK 21 through `RECOVERY_JAVA_HOME`. The host must provide PostgreSQL 16
+verified JDK 25 through `RECOVERY_JAVA_HOME`. The host must provide PostgreSQL 16
 via `pg_config` and Redis at `/opt/homebrew/bin/redis-server`.
 
 Provide `RECOVERY_PGVECTOR_ROOT` pointing to a matching, verified PostgreSQL 16
@@ -30,7 +30,7 @@ PostgreSQL inputs into the new run and preserves the compiled Cellar/opt layout.
 These host-service copies are **not distributable desktop runtime artifacts**.
 
 ```sh
-rtk proxy env RECOVERY_JAVA_HOME=/absolute/path/to/jdk21 \
+rtk proxy env RECOVERY_JAVA_HOME=/absolute/path/to/jdk25 \
   RECOVERY_PGVECTOR_ROOT=/absolute/path/to/verified-pgvector \
   node validation/github-recovery/verify.cjs --browser
 ```

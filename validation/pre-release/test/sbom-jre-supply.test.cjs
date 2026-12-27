@@ -11,19 +11,19 @@ const jre = require('../sbom-jre-supply.cjs');
 const sbom = require('../sbom-candidate.cjs');
 
 const copy = () => JSON.parse(JSON.stringify(supply.jre));
-const observed = { buildWitness: '21.0.12+8-LTS', javaVersion: '21.0.12', vendorWitness: 'Eclipse Adoptium' };
+const observed = { buildWitness: '25.0.5.1+2-LTS', javaVersion: '25.0.5.1', vendorWitness: 'Eclipse Adoptium' };
 
 test('repository records the exact Temurin JDK archive and its source revision', () => {
   const record = supply.jre;
   assert.equal(record.vendor, 'Eclipse Adoptium');
-  assert.equal(record.version, '21.0.12+8'); assert.equal(record.fullVersion, '21.0.12+8-LTS'); assert.equal(record.vendorVersion, 'Temurin-21.0.12+8');
-  assert.equal(record.url, 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.12_8.tar.gz');
-  assert.equal(record.sha256, '021d629349ebc12a409faa517b837ec80ceee8f58a5ac85c788ecad07ca6881c');
-  assert.equal(record.bytes, 200069721);
-  assert.equal(record.sourceUrl, 'https://github.com/adoptium/jdk21u/tree/04806bcb1d50');
-  assert.equal(record.sourceArchiveUrl, 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk-sources_21.0.12_8.tar.gz');
+  assert.equal(record.version, '25.0.5.1+2'); assert.equal(record.fullVersion, '25.0.5.1+2-LTS'); assert.equal(record.vendorVersion, 'Temurin-25.0.5.1+2');
+  assert.equal(record.url, 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz');
+  assert.equal(record.sha256, '248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b');
+  assert.equal(record.bytes, 136452381);
+  assert.equal(record.sourceUrl, 'https://github.com/adoptium/jdk25u/tree/1513e3f76ff3');
+  assert.equal(record.sourceArchiveUrl, 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz');
   assert.equal(record.license, 'GPL-2.0-only WITH Classpath-exception-2.0');
-  assert.match(record.checksumSource, /not compared with the Adoptium-published checksum/);
+  assert.equal(record.checksumSource, `${record.url}.sha256.txt`);
   assert.deepEqual(jre.validateRecord(record), []);
   // The record sits beside the four C sources; source provisioning is unchanged.
   assert.equal(validateSupply(supply), supply);
@@ -42,14 +42,14 @@ test('a record matching the candidate witnesses becomes the JRE provenance', () 
 test('a missing, malformed or mismatched record fails the JRE provenance', () => {
   assert.equal(jre.provenance(undefined, observed).status, 'FAIL_NO_SUPPLY_RECORD');
   assert.equal(jre.provenance(null, observed).recordedSha256, null);
-  for (const [field, value] of [['sha256', 'A'.repeat(64)], ['version', '21.0.12'], ['url', supply.jre.url.replace('aarch64', 'x64')],
-    ['sourceUrl', 'https://github.com/adoptium/jdk21u'], ['sourceArchiveUrl', supply.jre.sourceArchiveUrl.replace('_8.tar', '_9.tar')],
+  for (const [field, value] of [['sha256', 'A'.repeat(64)], ['version', '25.0.5.1'], ['version', '21.0.12+8'], ['version', '25.0.5.1.0+2'], ['url', supply.jre.url.replace('aarch64', 'x64')],
+    ['sourceUrl', 'https://github.com/adoptium/jdk25u'], ['sourceArchiveUrl', supply.jre.sourceArchiveUrl.replace('_2.tar', '_3.tar')],
     ['vendor', ''], ['bytes', 0], ['checksumSource', '']]) {
     const record = copy(); record[field] = value;
     const result = jre.provenance(record, observed);
     assert.equal(result.status, 'FAIL_SUPPLY_RECORD_INVALID', field); assert.ok(result.errors.includes(field), field);
   }
-  for (const [witness, value, mismatch] of [['buildWitness', '21.0.13+11-LTS', 'fullVersion'], ['javaVersion', '21.0.11', 'version'],
+  for (const [witness, value, mismatch] of [['buildWitness', '25.0.6+7-LTS', 'fullVersion'], ['javaVersion', '25.0.5', 'version'],
     ['vendorWitness', 'Azul Systems, Inc.', 'vendor'], ['buildWitness', null, 'fullVersion'], ['vendorWitness', null, 'vendor']]) {
     const result = jre.provenance(supply.jre, { ...observed, [witness]: value });
     assert.equal(result.status, 'FAIL_SUPPLY_RECORD_MISMATCH', witness); assert.deepEqual(result.mismatches, [mismatch], witness);
@@ -60,7 +60,7 @@ test('the CycloneDX component carries the recorded archive and source as externa
   const component = (ref, extra) => ({ ref, files: [{ sha256: 'a'.repeat(64), location: 'x' }], noticeEvidence: [], properties: {}, ...extra });
   const result = provenance => ({ product: { name: 'App', version: '1.0.0', bundleId: 'x', minimumSystemVersion: '13.0' }, unattributed: [],
     components: new Map([['temurin-jre', component('temurin-jre', { kind: 'jre', type: 'platform', name: 'eclipse-temurin-jre (jlink image)',
-      version: '21.0.12+8-LTS', licenceSourceKind: 'REVIEWED_POLICY_ASSERTION', provenance, externalReferences: jre.externalReferences(provenance), licence: { class: 'STRONG_COPYLEFT', chosen: [] } })]]) });
+      version: '25.0.5.1+2-LTS', licenceSourceKind: 'REVIEWED_POLICY_ASSERTION', provenance, externalReferences: jre.externalReferences(provenance), licence: { class: 'STRONG_COPYLEFT', chosen: [] } })]]) });
   const meta = { serial: '01234567-89ab-5cde-8f01-23456789abcd', timestamp: '2026-10-07T00:00:00.000Z', toolSha256: 'b'.repeat(64),
     bundleTreeDigest: 'c'.repeat(64), buildSequence: 1, candidate: '.native-product-X' };
   const bom = sbom.cycloneDx(result(jre.provenance(supply.jre, observed)), meta);
