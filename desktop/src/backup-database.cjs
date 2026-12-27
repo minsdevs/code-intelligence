@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const { spawn: realSpawn } = require('node:child_process');
 const { retentionCandidate } = require('./backup-retention.cjs');
 const { inheritedEnvironment } = require('./runtime-platform.cjs');
+const { refuseOtherSessions } = require('./backup-sessions.cjs');
+const SESSIONS_REFUSAL = 'database has other sessions';
 class BackupDatabaseError extends Error {
   constructor(code = 'FAILED') { super(`Backup database control: ${code}`); this.code = `BACKUP_DATABASE_${code}`; }
 }
@@ -61,10 +63,10 @@ async function createBackupDatabaseControl(options) {
     busy = true;
     return new Promise((resolve, reject) => {
       let child, timer, killTimer, reapTimer, reason, settled = false, outputSize = 0, stderrSize = 0;
-      const chunks = [];
+      const chunks = [], errors = [];
       function finish(code, value) {
         if (settled) return; settled = true; busy = false; active = null;
-        clearTimeout(timer); clearTimeout(killTimer); clearTimeout(reapTimer); chunks.forEach(chunk => chunk.fill(0));
+        clearTimeout(timer); clearTimeout(killTimer); clearTimeout(reapTimer); [...chunks, ...errors].forEach(chunk => chunk.fill(0));
         if (code === 'TERMINATION') terminationFailed = true;
         code ? reject(new BackupDatabaseError(code)) : resolve(value);
       }
@@ -86,9 +88,16 @@ async function createBackupDatabaseControl(options) {
       child.stdout.on('data', bytes => {
         if (settled) return; outputSize += bytes.length; if (outputSize > 64 * 1024) return terminate('LIMIT'); chunks.push(Buffer.from(bytes));
       });
-      child.stderr.on('data', bytes => { stderrSize += bytes.length; if (stderrSize > 64 * 1024) terminate('LIMIT'); });
+      child.stderr.on('data', bytes => {
+        if (settled) return; stderrSize += bytes.length; if (stderrSize > 64 * 1024) return terminate('LIMIT'); errors.push(Buffer.from(bytes));
+      });
+      // Only our own fixed refusal is told apart. No other server text is kept or reported.
+      function refusal() {
+        const text = Buffer.concat(errors);
+        try { return text.includes(SESSIONS_REFUSAL) ? 'SESSIONS' : 'FAILED'; } finally { text.fill(0); }
+      }
       child.once('close', code => {
-        if (reason || code !== 0) { finish(reason || 'FAILED'); return; }
+        if (reason || code !== 0) { finish(reason || refusal()); return; }
         let bytes;
         try { bytes = Buffer.concat(chunks); const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
           finish(null, JSON.parse(text)); } catch { finish('INVALID_RESULT'); } finally { bytes?.fill(0); }
@@ -119,8 +128,7 @@ async function createBackupDatabaseControl(options) {
           if not exists(select 1 from pg_catalog.pg_database where datname=item.key and oid=item.oid::oid
             and datdba=(select oid from pg_catalog.pg_roles where rolname=current_user))
             then raise exception 'database identity changed'; end if;
-          if exists(select 1 from pg_catalog.pg_stat_activity where datid=item.oid::oid)
-            then raise exception 'database writers still connected'; end if;
+          ${refuseOtherSessions('datid=item.oid::oid', SESSIONS_REFUSAL)}
         end loop;
       end $bound$;`;
   }
@@ -156,8 +164,7 @@ async function createBackupDatabaseControl(options) {
           then raise exception 'compatibility database changed'; end if;
         if exists(select 1 from pg_catalog.pg_database where datname in ('${previous}','${failed}'))
           then raise exception 'compatibility slots changed'; end if;
-        if exists(select 1 from pg_catalog.pg_stat_activity where datid='${stageOid}'::oid)
-          then raise exception 'compatibility database is in use'; end if;
+        ${refuseOtherSessions(`datid='${stageOid}'::oid`, SESSIONS_REFUSAL)}
         end $compatibility$;`;
     }
     checkProjection(await inspect(transactionId), true);
@@ -291,8 +298,7 @@ async function createBackupDatabaseControl(options) {
         if not exists(select 1 from pg_catalog.pg_database where datname='${name}' and oid='${value.databaseOid}'::oid
           and not datallowconn and datdba=(select oid from pg_catalog.pg_roles where rolname=current_user))
           then raise exception 'retained database changed'; end if;
-        if exists(select 1 from pg_catalog.pg_stat_activity where datid='${value.databaseOid}'::oid)
-          then raise exception 'retained database is in use'; end if;
+        ${refuseOtherSessions(`datid='${value.databaseOid}'::oid`, SESSIONS_REFUSAL)}
         end $retained$;
         drop database "${name}";
         select jsonb_build_object('dropped',true);`);

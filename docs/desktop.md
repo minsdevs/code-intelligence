@@ -234,6 +234,11 @@ Source enrollment has its own immutable authenticated marker, independent of pai
 fresh-install eligibility; missing source keys or markers are never silently regenerated.
 Existing local data does not grant a new paid-AI enrollment exemption.
 
+Before a restore changes, swaps or drops a database, it checks that no other session uses it. It waits
+up to 5 seconds for a finished client to leave, and it ignores PostgreSQL's own autovacuum workers. It
+never ends a session. A session that stays is reported as `BACKUP_PRODUCT_STATE_SESSIONS` or
+`BACKUP_DATABASE_SESSIONS`, and unfinished analysis work as `BACKUP_PRODUCT_STATE_ACTIVE_WORK`.
+
 The Windows supply pins PostgreSQL 16.10, pgvector 0.8.1, Temurin25 and self-contained
 Microsoft Garnet 2.2.0 built from source with pinned .NET dependencies. The framework-
 dependent official Garnet executable is not shipped. PE architecture/import closure,

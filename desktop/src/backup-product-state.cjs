@@ -11,11 +11,15 @@ const { TextDecoder, types: { isProxy } } = require('node:util');
 const native = require('./backup-windows-io.cjs');
 const { readStorageFile } = require('./windows-storage-files.cjs');
 const { inheritedEnvironment } = require('./runtime-platform.cjs');
+const { refuseOtherSessions } = require('./backup-sessions.cjs');
 const LIMITS = Object.freeze({ timeoutMs: 30000, inputBytes: 2 * 1024 * 1024,
   outputBytes: 1024 * 1024, stderrBytes: 65536, projectIds: 10000 });
 const MAX = 9223372036854775807n;
 const CODES = new Set(['INVALID', 'UNSAFE', 'ORIGIN', 'CLOSED', 'BUSY', 'FAILED', 'LIMIT',
-  'TIMEOUT', 'TERMINATION', 'INVALID_RESULT']);
+  'TIMEOUT', 'TERMINATION', 'INVALID_RESULT', 'SESSIONS', 'ACTIVE_WORK']);
+// Our own fixed refusals. No other server text is ever kept or reported.
+const REFUSALS = Object.freeze({ SESSIONS: 'product state has other database sessions',
+  ACTIVE_WORK: 'product state has active work' });
 class BackupProductStateError extends Error {
   constructor(code = 'FAILED') {
     const safe = CODES.has(code) ? code : 'FAILED';
@@ -125,12 +129,10 @@ const ORIGIN_SQL = `select jsonb_build_object('kind','origin',
 // A client-side write is not proof that COMMIT reached PostgreSQL. ON_ERROR_STOP must
 // allow this separate statement to return before EOF/close0 can acknowledge success.
 const COMMIT_SQL = "commit;\nselect pg_catalog.jsonb_build_object('kind','committed');\n";
-const QUIESCENT_SQL = `if exists(select 1 from pg_catalog.pg_stat_activity
-    where datname=current_database() and pid<>pg_backend_pid()) then
-    raise exception 'product state has other database sessions'; end if;
+const QUIESCENT_SQL = `${refuseOtherSessions('datname=current_database()', REFUSALS.SESSIONS)}
   if exists(select 1 from public.analysis_jobs where status in ('QUEUED','RUNNING','CANCELLING'))
     or exists(select 1 from public.analysis_job_steps where status='RUNNING') then
-    raise exception 'product state has active work'; end if;`;
+    raise exception '${REFUSALS.ACTIVE_WORK}'; end if;`;
 const REVOKE_SQL = `do $backup_revoke$
 begin
   lock table public.users in share mode;
@@ -256,12 +258,17 @@ async function createBackupProductState(options) {
         let processExited = false, processClosed = false, stdoutEnded = false, stderrEnded = false;
         let bytesOut = 0, bytesErr = 0, bytesIn = 0, linesOut = 0;
         let pending = Buffer.alloc(0), handling = Promise.resolve(), result;
+        const errors = [];
         function finish(code) {
           if (settled) return; settled = true; active = null;
-          clearTimeout(timer); clearTimeout(killTimer); clearTimeout(reapTimer); pending.fill(0);
+          clearTimeout(timer); clearTimeout(killTimer); clearTimeout(reapTimer); pending.fill(0); errors.forEach(chunk => chunk.fill(0));
           code ||= reason;
           if (code === 'TERMINATION') terminationFailed = true;
           code ? reject(new BackupProductStateError(code)) : resolve(result);
+        }
+        function refusal() {
+          const text = Buffer.concat(errors);
+          try { return Object.keys(REFUSALS).find(code => text.includes(REFUSALS[code])) || 'FAILED'; } finally { text.fill(0); }
         }
         function terminate(code) {
           if (settled) return;
@@ -337,11 +344,12 @@ async function createBackupProductState(options) {
           }
         });
         process.stderr.on('data', chunk => {
-          if (settled) return; bytesErr += chunk.length; if (bytesErr > LIMITS.stderrBytes) terminate('LIMIT');
+          if (settled) return; bytesErr += chunk.length; if (bytesErr > LIMITS.stderrBytes) { terminate('LIMIT'); return; }
+          errors.push(Buffer.from(chunk));
         });
         process.once('close', code => {
           processClosed = true;
-          if (reason || code !== 0) { finish(reason || 'FAILED'); return; }
+          if (reason || code !== 0) { finish(reason || refusal()); return; }
           // A receipt already received may still be queued for parsing. Earlier phases,
           // however, cannot authorize a new SQL write after the child has closed.
           if (!['receipt', 'committed'].includes(state)) { finish('INVALID_RESULT'); return; }
