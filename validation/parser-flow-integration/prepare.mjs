@@ -1,4 +1,4 @@
-// Offline compilation only. Explicit, already available JDK 21 and dependency JARs.
+// Offline compilation only. Explicit, already available JDK 25 and dependency JARs.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -10,7 +10,7 @@ const directory=path.dirname(fileURLToPath(import.meta.url));
 const repository=path.resolve(directory,'../..');
 const javaHome=fs.realpathSync(process.argv[2]);
 const dependencies=fs.realpathSync(process.argv[3]);
-if(!/^JAVA_VERSION="21[."]/m.test(fs.readFileSync(path.join(javaHome,'release'),'utf8'))) throw new Error('JDK 21 is required');
+if(!/^JAVA_VERSION="25[."]/m.test(fs.readFileSync(path.join(javaHome,'release'),'utf8'))) throw new Error('JDK 25 is required');
 const root=fs.realpathSync(fs.mkdtempSync('/tmp/ci-parser-flow-'));
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const inputs={};const artifacts={};const jars={};

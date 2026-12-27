@@ -15,7 +15,7 @@ const repository = path.resolve(__dirname, '../..');
 const { chromium, request, expect } = require(path.join(repository, 'frontend/node_modules/@playwright/test'));
 const browserMode = process.argv.includes('--browser');
 const javaHome = process.env.RECOVERY_JAVA_HOME;
-assert.ok(javaHome && /^JAVA_VERSION="21\./m.test(fs.readFileSync(path.join(javaHome, 'release'), 'utf8')), 'Explicit JDK 21 required');
+assert.ok(javaHome && /^JAVA_VERSION="25\./m.test(fs.readFileSync(path.join(javaHome, 'release'), 'utf8')), 'Explicit JDK 25 required');
 const local = path.join(repository, 'validation/local/github-recovery-20261005');
 fs.mkdirSync(local, { recursive: true, mode: 0o700 });
 const root = fs.mkdtempSync(path.join(local, browserMode ? 'browser-' : 'api-'));
