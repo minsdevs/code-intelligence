@@ -29,8 +29,8 @@ repositories {
 dependencyManagement {
     imports {
         mavenBom("org.springframework:spring-framework-bom:7.1.1")
-        mavenBom("com.fasterxml.jackson:jackson-bom:2.21.9")
-        mavenBom("tools.jackson:jackson-bom:3.1.9")
+        mavenBom("com.fasterxml.jackson:jackson-bom:2.21.10")
+        mavenBom("tools.jackson:jackson-bom:3.1.10")
         mavenBom("io.netty:netty-bom:4.2.22.Final")
         mavenBom("org.apache.logging.log4j:log4j-bom:2.26.1")
     }
@@ -64,7 +64,7 @@ dependencies {
         exclude(group = "org.openjdk.jmh")
     }
     implementation("org.flywaydb:flyway-database-postgresql")
-    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1")
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
