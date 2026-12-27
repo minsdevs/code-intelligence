@@ -84,6 +84,44 @@ const sampleAreas = [
   },
 ]
 
+const sampleSnapshot = sampleProject.currentSnapshot
+
+const sampleEndpoint = {
+  id: 10,
+  name: 'GET /todos',
+  nodeType: 'API_ENDPOINT',
+  naturalKey: 'todo:list',
+  filePath: 'src/main/java/TodoController.java',
+  lineStart: 12,
+  lineEnd: 14,
+  areaType: 'BACKEND',
+}
+
+const sampleCoverage = {
+  snapshotId: sampleSnapshot.id,
+  measurementStatus: 'LEGACY_UNMEASURED',
+  fileCoverage: {
+    inventoriedFiles: 1,
+    discoveredFiles: 1,
+    analyzedFiles: null,
+    skippedForCount: null,
+    skippedForSize: null,
+    skippedBinary: null,
+  },
+  languageCoverage: [],
+  excludedFolders: [],
+  analyzerStatuses: [],
+  partialResults: {
+    status: 'UNKNOWN',
+    featuresPartial: false,
+    flowsPartial: false,
+    graphPartial: false,
+    reason: null,
+  },
+  retryableIssues: [],
+  unsupportedItems: [],
+}
+
 function pipelineSteps(status: MockState['jobStatus']) {
   if (status === 'DONE') {
     return ['IMPORT', 'FILE_INVENTORY', 'LANGUAGE_FRAMEWORK', 'AREA_DETECTION', 'FINALIZE'].map(
@@ -244,6 +282,16 @@ async function installMockBackend(page: Page, mode: FlowMode): Promise<MockState
       await noContent(route)
       return
     }
+    if (method === 'GET' && path === '/api/auth/github/connection') {
+      await json(route, {
+        identityType: 'GITHUB',
+        connected: state.authenticated,
+        githubId: state.authenticated ? 1 : null,
+        oauthAvailable: false,
+        githubRevocationUrl: null,
+      })
+      return
+    }
     if (method === 'GET' && path === '/api/github/repos') {
       await json(route, { items: [sampleRepo], page: 1, hasNext: false })
       return
@@ -295,6 +343,38 @@ async function installMockBackend(page: Page, mode: FlowMode): Promise<MockState
       await json(route, sampleProject)
       return
     }
+    if (method === 'GET' && path === '/api/projects/7/snapshots') {
+      await json(route, [sampleSnapshot])
+      return
+    }
+    if (method === 'GET' && path === '/api/projects/7/files') {
+      await json(route, [
+        { path: sampleEndpoint.filePath, language: 'Java', size: 80, lineCount: 14 },
+      ])
+      return
+    }
+    if (method === 'GET' && path === '/api/projects/7/coverage') {
+      await json(route, sampleCoverage)
+      return
+    }
+    if (method === 'GET' && path === '/api/projects/7/graph/overview') {
+      await json(route, {
+        resolvedSnapshotId: sampleSnapshot.id,
+        nodeCounts: { API_ENDPOINT: 1 },
+        edgeCounts: {},
+      })
+      return
+    }
+    if (method === 'GET' && path === '/api/projects/7/graph/nodes') {
+      await json(route, {
+        resolvedSnapshotId: sampleSnapshot.id,
+        items: [sampleEndpoint],
+        page: 1,
+        size: 40,
+        total: 1,
+      })
+      return
+    }
     if (method === 'GET' && path === '/api/projects/7/features') {
       await json(route, [])
       return
@@ -320,6 +400,13 @@ async function openImportWizard(page: Page, mode: FlowMode) {
   return state
 }
 
+// A finished analysis opens the overview directly; areas are changed from the sidebar.
+async function expectOverview(page: Page) {
+  await expect(page).toHaveURL(/\/projects\/7\/overview$/)
+  await expect(page.getByRole('heading', { level: 1, name: 'Hello-World' })).toBeVisible()
+  await expect(page.getByText('분석이 끝났습니다.')).toBeVisible()
+}
+
 test('completes repository import in a real browser and persists area selection', async ({
   page,
 }) => {
@@ -335,15 +422,17 @@ test('completes repository import in a real browser and persists area selection'
   const state = await openImportWizard(page, 'success')
 
   await expect(page.getByRole('heading', { name: '분석 진행' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: '영역 선택' })).toBeVisible()
-  await expect(page.getByText('src/main/java/TodoController.java:12')).toBeVisible()
+  await expectOverview(page)
+  await expect(page.getByText('GET /todos')).toBeVisible()
   await expect.poll(() => state.sseConnections).toBe(1)
   await expect(page.getByRole('checkbox', { name: 'Backend' })).toBeChecked()
 
-  await page.getByRole('checkbox', { name: 'Backend' }).uncheck()
-  await page.getByRole('button', { name: '워크스페이스로 이동' }).click()
+  await page.getByRole('checkbox', { name: 'Backend' }).click()
+  await expect(page.getByRole('checkbox', { name: 'Backend' })).not.toBeChecked()
+  await expect.poll(() => state.areaSelections).not.toBeNull()
+  await page.getByRole('link', { name: '기능 위치', exact: true }).click()
 
-  await expect(page).toHaveURL(/\/projects\/7\/features$/)
+  await expect(page).toHaveURL(/\/projects\/7\/features/)
   await expect(page.getByRole('heading', { level: 1, name: 'Hello-World' })).toBeVisible()
   expect(state.patCsrfHeader).toBe('test-csrf')
   expect(state.areaSelections).toEqual({
@@ -355,7 +444,7 @@ test('completes repository import in a real browser and persists area selection'
   expect(consoleErrors).toEqual([])
 })
 
-test('recovers from a failed job through Retry and reaches area selection', async ({ page }) => {
+test('recovers from a failed job through Retry and opens the overview', async ({ page }) => {
   const state = await openImportWizard(page, 'retry')
 
   await expect(page.getByRole('heading', { name: '분석 진행' })).toBeVisible()
@@ -364,7 +453,7 @@ test('recovers from a failed job through Retry and reaches area selection', asyn
 
   await page.getByRole('button', { name: '다시 시도' }).click()
 
-  await expect(page.getByRole('heading', { name: '영역 선택' })).toBeVisible()
+  await expectOverview(page)
   await expect.poll(() => state.retryCalls).toBe(1)
   await expect.poll(() => state.sseConnections).toBe(1)
 })

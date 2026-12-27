@@ -6,7 +6,8 @@ const path = require('node:path');
 const test = require('node:test');
 const { SIZE_CLASSES, planWorkload, generateWorkload, hashTree, mutateWorkload, commentFill, rngFor } = require('../workload-fixture.cjs');
 
-const ts = require(path.join(__dirname, '../../../analyzers/ts-analyzer/node_modules/typescript'));
+// The parser the analyzer itself uses. TypeScript 7 no longer exposes one from its package root.
+const { ts } = require(path.join(__dirname, '../../../analyzers/ts-analyzer/node_modules/ts-morph'));
 // Copies of the local-ingest credential signatures (LocalSourcePolicy); a match would exclude a file.
 const CREDENTIAL_SIGNATURES = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}/i,
   /AKIA[0-9A-Z]{16}/, /sk-[A-Za-z0-9_-]{20,}/, /AIza[0-9A-Za-z_-]{20,}/, /bearer[ \t]+[A-Za-z0-9._+/-]{16,}={0,2}/i,
