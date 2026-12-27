@@ -106,6 +106,8 @@ export default function ArchitectureCanvas({ view, onOpenNode }: ArchitectureCan
           nodesDraggable={false}
           nodesConnectable={false}
           deleteKeyCode={null}
+          // Follow the app palette, not the OS theme: the dark default draws relations too faintly.
+          forceColorMode="light"
           ariaLabelConfig={{
             'node.a11yDescription.default': t('graph.nodeHint'),
             'node.a11yDescription.keyboardDisabled': t('graph.nodeHint'),
