@@ -91,3 +91,29 @@ test('direct builder invocation cannot bypass native target or Windows installer
   assert.throws(() => requireNativePackaging(context('win32', ['nsis'], { platformSpecificBuildOptions: { ...windowsOptions, azureSignOptions: {} } }), host), /SIGNING_POLICY/);
   assert.throws(() => requireNativePackaging(context('win32', ['portable']), host), /UNSUPPORTED_NATIVE_PACKAGE_TARGET/);
 });
+
+test('every peer of a packaged dependency is packaged too', () => {
+  // electron-builder follows dependencies but not peerDependencies, and an unpacked run still
+  // finds the peer in node_modules, so a missing one breaks only the installed app.
+  const { packages } = require('../package-lock.json');
+  const resolve = (from, name) => {
+    for (let base = from; ; base = base.slice(0, Math.max(0, base.lastIndexOf('/node_modules/')))) {
+      const candidate = `${base ? `${base}/` : ''}node_modules/${name}`;
+      if (packages[candidate]) return candidate;
+      if (!base) return null;
+    }
+  };
+  const packaged = new Set(), pending = [''];
+  while (pending.length) {
+    const from = pending.pop();
+    for (const name of Object.keys({ ...packages[from].dependencies, ...packages[from].optionalDependencies })) {
+      const found = resolve(from, name);
+      if (found && !packaged.has(found)) { packaged.add(found); pending.push(found); }
+    }
+  }
+  assert(packaged.has('node_modules/@peculiar/x509'));
+  const missing = [...packaged].flatMap(from => Object.keys(packages[from].peerDependencies ?? {})
+    .filter(name => !packages[from].peerDependenciesMeta?.[name]?.optional && !packaged.has(resolve(from, name)))
+    .map(name => `${from} -> ${name}`));
+  assert.deepEqual(missing, []);
+});
