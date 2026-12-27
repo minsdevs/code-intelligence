@@ -23,7 +23,7 @@ On macOS, `desktop/scripts/stage-runtime.mjs` verifies arm64, builds the
 frontend/analyzer/backend, and requires local PostgreSQL with pgvector and
 Redis binaries. `pack:mac` creates a local directory package; signing,
 notarization, fresh-machine install, and real OAuth remain release blockers.
-Staging checks Java 21, arm64, macOS 13.0 deployment targets, required executable/extension
+Staging checks Java 25, arm64, macOS 13.0 deployment targets, required executable/extension
 roles and self-contained library references before publication. Compatible dependency artifacts
 are required; existing host Homebrew builds may fail these checks.
 When the host `pgvector` bottle targets a different PostgreSQL major, set
@@ -49,7 +49,7 @@ All commands below build current source, stage a verified runtime inventory and 
 
 | Native build host | Directory build | Distribution artifacts |
 |---|---|---|
-| macOS 13+ Apple Silicon, JDK 21, compatible PostgreSQL/pgvector and Redis as above | `npm --prefix desktop run pack:mac` | `dist:mac`: Developer ID signed/notarized DMG + ZIP |
+| macOS 13+ Apple Silicon, JDK 25, compatible PostgreSQL/pgvector and Redis as above | `npm --prefix desktop run pack:mac` | `dist:mac`: Developer ID signed/notarized DMG + ZIP |
 | Windows x64, Visual Studio C++ x64 tools/Windows SDK, CMake | `npm --prefix desktop run pack:win` | `dist:win`: Authenticode signed NSIS installer |
 | Ubuntu 22.04 x64, tools listed below | `npm --prefix desktop run pack:linux` | `dist:linux`: AppImage + DEB |
 
@@ -81,7 +81,7 @@ npm --prefix desktop run pack:linux
 ```
 
 The Linux provisioner builds checksum-pinned PostgreSQL/pgvector/Redis with TLS and
-bundles Java 21, required libraries and notices. It checks x64 ELF files, library closure
+bundles Java 25, required libraries and notices. It checks x64 ELF files, library closure
 and a glibc 2.35 baseline; Alpine/musl, Linux arm64, Intel Mac and Windows ARM are not
 package targets. Runtime requires a graphical session and an unlocked Secret Service
 (for example GNOME Keyring) or KWallet. Missing, locked or `basic_text` storage stops
@@ -138,10 +138,10 @@ work copy, dependency copies, HOME, temporary directories and caches:
 ```bash
 node desktop/scripts/build-isolated.cjs \
   --source-root "$SOURCE_CHECKOUT" --build-parent "$ISOLATED_BUILD_PARENT"
-# Include the backend using explicitly selected existing JDK 21 and Gradle inputs:
+# Include the backend using explicitly selected existing JDK 25 and Gradle inputs:
 node desktop/scripts/build-isolated.cjs \
   --source-root "$SOURCE_CHECKOUT" --build-parent "$ISOLATED_BUILD_PARENT" \
-  --java-home "$JDK21_HOME" --gradle-distribution "$GRADLE_DISTRIBUTION" \
+  --java-home "$JDK25_HOME" --gradle-distribution "$GRADLE_DISTRIBUTION" \
   --gradle-modules-cache "$GRADLE_MODULES_CACHE"
 ```
 
@@ -156,7 +156,7 @@ integrity. Build commands receive a fixed tool PATH and explicit private environ
 
 The default command compiles frontend/analyzer code and creates a **desktop source
 ASAR**, with byte-verified readback. The three optional backend inputs are required
-together: an existing JDK 21, the distribution matching the committed Gradle wrapper,
+together: an existing JDK 25, the distribution matching the committed Gradle wrapper,
 and its `modules-2` cache directory. Gradle uses private copies, excludes lock files
 and user initialization/configuration, and runs offline without automatic toolchain
 downloads. JAR frontend assets and migrations are verified in a separate Node process.
@@ -205,7 +205,7 @@ writer before acknowledging its state; closing cannot change that token. No-op a
 preserves the previous state, and empty/shorter inactive-slot writes truncate the old suffix.
 Safety state and folder grants use authenticated retained storage; missing/torn slots or
 enrollment markers require recovery.
-The native boundary suite exercises real Java21 Unicode socket paths through UTF-8 bootstrap,
+The native boundary suite exercises real Java25 Unicode socket paths through UTF-8 bootstrap,
 full-size source frames, FIN/EOF and capability/epoch refusal. Guardian-death acceptance waits
 on pre-retained query/synchronization process handles, not PID-existence polling. Passing these
 boundaries alone does not attest Electron credential-store restart or full product acceptance.
@@ -234,7 +234,7 @@ Source enrollment has its own immutable authenticated marker, independent of pai
 fresh-install eligibility; missing source keys or markers are never silently regenerated.
 Existing local data does not grant a new paid-AI enrollment exemption.
 
-The Windows supply pins PostgreSQL 16.10, pgvector 0.8.1, Temurin21 and self-contained
+The Windows supply pins PostgreSQL 16.10, pgvector 0.8.1, Temurin25 and self-contained
 Microsoft Garnet 2.2.0 built from source with pinned .NET dependencies. The framework-
 dependent official Garnet executable is not shipped. PE architecture/import closure,
 checksums, provenance and notices are verified before native helper execution. Windows
@@ -269,8 +269,8 @@ the Playwright whole-product flow uses the separate `Code Intelligence Acceptanc
 identity and a private reusable claim for userData, sessionData, temp, logs and crash data.
 Those identities map to bundle IDs `dev.codeintelligence.desktop.validation` and
 `dev.codeintelligence.desktop.acceptance` and do not reuse the production app profile
-or Keychain namespace. Installed JDK21 is used only when its reported major is exactly21;
-otherwise the command downloads the current official macOS AArch64 Temurin21 archive into
+or Keychain namespace. Installed JDK25 is used only when its reported major is exactly25;
+otherwise the command downloads the current official macOS AArch64 Temurin25 archive into
 the private run, verifies the API-provided SHA-256, and never changes the shared JDK.
 Tart/Apple Virtualization remains the clean-OS installation/update gate, not a prerequisite
 for host functional verification. Each provision/acceptance/product phase claims its work
@@ -284,7 +284,7 @@ without weakening the deployment target, TLS or relocation checks.
 Mach-O staging follows actual dynamic-library load commands, not LC_ID_DYLIB install
 identities. A real dependency edge to different-content bytes still fails the digest
 collision guard, and publication still requires a closed relocated dependency graph.
-Temurin21 JNI libraries rely on the already loaded HotSpot VM rather than declaring its
+Temurin25 JNI libraries rely on the already loaded HotSpot VM rather than declaring its
 server directory in every RPATH. Fresh JRE staging rewrites only their verified JVM load
 edges to the contained loader-relative lib/server/libjvm.dylib and ad-hoc signs changed
 images; it does not relax per-object closure or modify the source JDK. This is relocation,
@@ -336,7 +336,7 @@ failure evidence and never reuses an earlier run.
 
 ```bash
 node validation/analyzer-transport-integration/run.cjs \
-  --build-parent "$PRIVATE_FRESH_PARENT" --java-home "$JDK21_HOME" \
+  --build-parent "$PRIVATE_FRESH_PARENT" --java-home "$JDK25_HOME" \
   --gradle-modules-cache "$GRADLE_MODULES_CACHE"
 ```
 

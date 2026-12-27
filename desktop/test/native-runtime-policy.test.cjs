@@ -11,7 +11,7 @@ const policy = require('../scripts/native-runtime-policy.cjs');
 const { createRuntimeStage } = require('../scripts/runtime-stage.cjs');
 
 // Metadata is synthetic; these tests never execute a native binary or an Apple tool.
-const JAVA_RELEASE = 'JAVA_VERSION="21.0.12"\nMODULES="java.base java.sql"\n';
+const JAVA_RELEASE = 'JAVA_VERSION="25.0.5.1"\nMODULES="java.base java.sql"\n';
 const PG_TOOLS = ['postgres', 'initdb', 'pg_isready', 'psql', 'createdb', 'pg_dump', 'pg_restore'];
 const requiredExecutables = ['jre/bin/java', ...PG_TOOLS.map(name => `postgres/bin/${name}`), 'redis/bin/redis-server'];
 const requiredModules = ['jre/lib/libjli.dylib', 'jre/lib/libjava.dylib', 'jre/lib/server/libjvm.dylib',
@@ -79,8 +79,8 @@ function stage(root, candidate = inventory()) {
 
 
 
-test('self-resolving arm64 Java 21 closure with macOS 11 and 13 minima passes', () => {
-  assert.deepEqual(policy.validateNativeInventory(inventory()), { nativeFiles: 14, architecture: 'arm64', minimumSystemVersion: '13.0', javaMajor: 21 });
+test('self-resolving arm64 Java 25 closure with macOS 11 and 13 minima passes', () => {
+  assert.deepEqual(policy.validateNativeInventory(inventory()), { nativeFiles: 14, architecture: 'arm64', minimumSystemVersion: '13.0', javaMajor: 25 });
 });
 
 for (const minimum of ['11', '12.99.99', '13', '13.0', '13.0.0']) {
@@ -136,12 +136,12 @@ test('dylib identity is bounded and unique without entering the dependency list'
   rejects(() => policy.parseLoadCommands(commands({ extra: [identity, identity] })), 'INVALID_LOAD_COMMANDS');
 });
 
-for (const major of ['17.0.15', '22', '26.0.2']) {
+for (const major of ['21.0.12', '24', '26.0.2']) {
   test(`JAVA_VERSION ${major} is refused even with compatible deployment metadata`, () => {
     rejects(() => policy.validateNativeInventory({ ...inventory(), release: `JAVA_VERSION="${major}"\n` }), 'JAVA_MAJOR_MISMATCH');
   });
 }
-for (const release of ['', 'JAVA_VERSION="21.0.12"\nJAVA_VERSION="26.0.2"\n', 'JAVA_VERSION="021.0.12"\n', 'JAVA_VERSION="21.0.12"\0', 'x'.repeat(65537)]) {
+for (const release of ['', 'JAVA_VERSION="25.0.5.1"\nJAVA_VERSION="26.0.2"\n', 'JAVA_VERSION="025.0.5"\n', 'JAVA_VERSION="25.0.5.1"\0', 'x'.repeat(65537)]) {
   test(`invalid Java release metadata ${digest(release).slice(0, 8)} is refused`, () => {
     rejects(() => policy.validateNativeInventory({ ...inventory(), release }), 'INVALID_JAVA_RELEASE');
   });

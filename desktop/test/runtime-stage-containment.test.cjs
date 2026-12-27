@@ -175,7 +175,7 @@ async function fullStage(t, { pkgOutside = false, elf = false, wrongJava = false
     if (command === 'npm' || command === './gradlew') return Buffer.alloc(0);
     if (command === path.join(env.JAVA_HOME, 'bin/jlink')) {
       const output = args[args.indexOf('--output') + 1];
-      write(output, 'release', `JAVA_VERSION="${wrongJava ? '26.0.2' : '21.0.12'}"\n`);
+      write(output, 'release', `JAVA_VERSION="${wrongJava ? '26.0.2' : '25.0.5.1'}"\n`);
       fs.chmodSync(write(output, 'bin/java', Buffer.from('cffaedfe00000000', 'hex')), 0o755);
       for (const file of ['lib/libjli.dylib', 'lib/libjava.dylib', 'lib/server/libjvm.dylib']) write(output, file, Buffer.from('cffaedfe00000000', 'hex'));
       fs.chmodSync(write(output, 'legal/java.base/LICENSE', 'public synthetic license'), 0o444);

@@ -21,10 +21,10 @@
     "license": "BSD-3-Clause"
   },
   "jdk": {
-    "version": "21.0.8+9",
-    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.8%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.8_9.tar.gz",
-    "sha256": "f2dc5418092c43003db8f9005c4a286e1c0104fea96ccdd49e8ebd037cac9219",
-    "prefix": "jdk-21.0.8+9",
+    "version": "25.0.5.1+2",
+    "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz",
+    "sha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+    "prefix": "jdk-25.0.5.1+2",
     "license": "GPL-2.0-with-classpath-exception and bundled dependency licenses"
   }
 }

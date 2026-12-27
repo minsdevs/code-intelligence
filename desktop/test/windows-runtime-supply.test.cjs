@@ -113,12 +113,15 @@ test('PE provenance, required native modules and extension SQL are mandatory', t
   for (const [name, notice] of Object.entries(require('../scripts/windows-runtime-notices.json'))) put(root, `notices/dependencies/${name}.txt`, notice.text);
   for (const [name, supply] of Object.entries(supplies)) { sources[name] = { ...supply, notice: 'notices/' + name }; put(root, sources[name].notice, 'fixture notice'); }
   for (const [name, value] of inventory(root)) if (value.pe) files[name] = { sha256: value.hash, sources: ['jdk'], method: 'fixture' };
-  put(root, 'jre/release', 'JAVA_VERSION="21.0.8"\n');
+  put(root, 'jre/release', 'JAVA_VERSION="25.0.5.1"\n');
   put(root, 'cache/GarnetServer.runtimeconfig.json', JSON.stringify({ runtimeOptions: { tfm: 'net10.0', rollForward: 'Disable', includedFrameworks: [{ name: 'Microsoft.NETCore.App', version: '10.0.16' }] } }));
   const provenance = { format: 1, sources, files };
   assert.throws(() => verifyWindowsRuntime({ root, provenance, supplies }), /REQUIRED_EXTENSION_CONTROL/);
   for (const name of ['vector', 'pg_trgm']) { put(root, `postgres/share/extension/${name}.control`, `default_version = '1.0'\nmodule_pathname = '$libdir/${name}'`); put(root, `postgres/share/extension/${name}--1.0.sql`, 'select 1;'); }
   assert.ok(verifyWindowsRuntime({ root, provenance, supplies }).native > 0);
+  put(root, 'jre/release', 'JAVA_VERSION="21.0.12"\n');
+  assert.throws(() => verifyWindowsRuntime({ root, provenance, supplies }), /JAVA_MAJOR_MISMATCH/);
+  put(root, 'jre/release', 'JAVA_VERSION="25.0.5.1"\n');
   put(root, 'windows-provenance.json', JSON.stringify(provenance));
   const manifest = { format: 1, buildSequence: '1', backupProtocol: 3, ownershipProtocol: 1,
     platform: 'win32', arch: 'x64', runtime: { cache: 'garnet-2.2.0', postgresBin: 'postgres/bin',

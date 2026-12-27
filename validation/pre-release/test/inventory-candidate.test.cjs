@@ -254,8 +254,8 @@ test('missing or unsafe metadata and mismatched locks remain explicit, without s
 });
 
 test('JRE, manifest continuation and Maven metadata are static and only selected fields survive', () => {
-  assert.deepEqual(javaMetadata(bytes('JAVA_VERSION="21.0.12"\nMODULES="java.base java.sql"\nBUILD_PATH="/Users/private"\n'), 'release'),
-    { javaVersion: '21.0.12', modules: ['java.base', 'java.sql'] });
+  assert.deepEqual(javaMetadata(bytes('JAVA_VERSION="25.0.5.1"\nMODULES="java.base java.sql"\nBUILD_PATH="/Users/private"\n'), 'release'),
+    { javaVersion: '25.0.5.1', modules: ['java.base', 'java.sql'] });
   const manifest = javaMetadata(bytes('Manifest-Version: 1.0\r\nImplementation-Version: 1.2.\r\n 3\r\nMain-Class: example.Main\r\nBuild-User: /Users/private\r\n\r\nName: secret\r\n'), 'manifest');
   assert.equal(manifest.implementationVersion, '1.2.3'); assert.equal(manifest.mainClass, 'example.Main');
   assert.doesNotMatch(JSON.stringify(manifest), /private|secret/);

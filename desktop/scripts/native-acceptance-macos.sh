@@ -110,7 +110,7 @@ step=runtime-versions
 "$JAVA_HOME/bin/java" -version 2>&1 | tee "$artifacts/java-version.txt"
 "$pg_config" --version | tee "$artifacts/postgres-version.txt"
 "$redis" --version | tee "$artifacts/redis-version.txt"
-"$JAVA_HOME/bin/java" -version 2>&1 | grep -E 'version "21\.'
+"$JAVA_HOME/bin/java" -version 2>&1 | grep -E 'version "25\.'
 "$pg_config" --version | grep -E '^PostgreSQL 16\.'
 "$redis" --version | grep -E 'v=(7|8|9)\.'
 cat "$("$pg_config" --sharedir)/extension/vector.control" > "$artifacts/pgvector-control.txt"

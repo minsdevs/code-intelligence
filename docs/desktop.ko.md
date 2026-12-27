@@ -21,7 +21,7 @@ macOS에서 `desktop/scripts/stage-runtime.mjs`는 arm64를 검증하고
 frontend/analyzer/backend를 빌드하며, 로컬 PostgreSQL(pgvector 포함)과 Redis
 binary를 요구합니다. `pack:mac`은 로컬 directory package를 생성합니다.
 서명, notarization, 새 기기 설치 및 실제 OAuth는 여전히 release blocker입니다.
-게시 전 Java 21·arm64·macOS 13.0 대상, 필수 실행 파일/확장 역할과 자체 포함된
+게시 전 Java 25·arm64·macOS 13.0 대상, 필수 실행 파일/확장 역할과 자체 포함된
 라이브러리 참조를 검사합니다. 호환하는 의존성 산출물이 필요하며 현재 호스트의
 Homebrew 빌드는 이 검사를 통과하지 못할 수 있습니다.
 호스트의 `pgvector` bottle이 선택한 PostgreSQL major와 다르면, 해당
@@ -39,7 +39,7 @@ Node.js 24를 설치하고 frontend, TypeScript analyzer, desktop에서 각각 `
 
 | 빌드 환경 | 로컬 directory package | 배포 파일 |
 |---|---|---|
-| macOS 13+ Apple Silicon, JDK 21, 위의 PostgreSQL/pgvector·Redis 공급품 | `npm --prefix desktop run pack:mac` | `dist:mac`: Developer ID 서명·공증 DMG/ZIP |
+| macOS 13+ Apple Silicon, JDK 25, 위의 PostgreSQL/pgvector·Redis 공급품 | `npm --prefix desktop run pack:mac` | `dist:mac`: Developer ID 서명·공증 DMG/ZIP |
 | Windows x64, Visual Studio C++ x64 도구·Windows SDK·CMake | `npm --prefix desktop run pack:win` | `dist:win`: Authenticode 서명 NSIS |
 | Ubuntu 22.04 x64, 아래 빌드 도구 | `npm --prefix desktop run pack:linux` | `dist:linux`: AppImage/DEB |
 
@@ -65,7 +65,7 @@ npm --prefix desktop run pack:linux
 ```
 
 공급품은 고정 SHA-256으로 확인하며 시스템 서비스를 설치하지 않습니다. Windows는
-JDK/PostgreSQL/Garnet과 native helper·pgvector, Linux는 Java 21 및 TLS가 포함된
+JDK/PostgreSQL/Garnet과 native helper·pgvector, Linux는 Java 25 및 TLS가 포함된
 PostgreSQL/pgvector/Redis와 필요한 라이브러리·고지를 묶습니다. Windows의 .NET 의존성
 복원에는 네트워크가 필요합니다. `pack:win`은 서명하지 않고, `dist:win`은 운영자가
 설정한 Authenticode 서명이 필요합니다. 제거 시 기존 앱 데이터는 보존합니다.

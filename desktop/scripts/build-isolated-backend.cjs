@@ -43,7 +43,7 @@ function buildBackend(plan, { javaHome, gradleDistribution, gradleModulesCache }
   for (const own of [plan.workRoot, plan.outputRoot, plan.paths.home, plan.paths.temp, plan.paths.gradleHome]) directory(own);
   if (path.basename(gradleModulesCache) !== 'modules-2') refuse('BACKEND_BUILD_CACHE_INVALID');
   const release = readRegular(path.join(javaHome, 'release'), 65536).toString('utf8');
-  if (!/^JAVA_VERSION="21(?:\.[^"\r\n]*)?"$/m.test(release)) refuse('BACKEND_BUILD_JAVA_21_REQUIRED');
+  if (!/^JAVA_VERSION="25(?:\.[^"\r\n]*)?"$/m.test(release)) refuse('BACKEND_BUILD_JAVA_25_REQUIRED');
   const java = path.join(javaHome, 'bin', 'java');
   const javaStat = fs.lstatSync(java);
   if (!javaStat.isFile() || javaStat.isSymbolicLink() || !(javaStat.mode & 0o111)) refuse('BACKEND_BUILD_JAVA_INVALID');
@@ -102,7 +102,7 @@ function buildBackend(plan, { javaHome, gradleDistribution, gradleModulesCache }
   if (!bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4]))) refuse('BACKEND_BUILD_JAR_INVALID');
   const bootJarSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   plan.assertIdentity();
-  return { status: 'BACKEND_BOOTJAR_PASSED', javaMajor: 21, gradleVersion: version, offline: true,
+  return { status: 'BACKEND_BOOTJAR_PASSED', javaMajor: 25, gradleVersion: version, offline: true,
     bootJar, bootJarSha256, logPath, dependencies, frontendArchiveReadbackVerified: false,
     backendStarted: false, launchAllowed: false };
 }

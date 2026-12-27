@@ -95,7 +95,7 @@ function verifyLinuxRuntime({ root, manifest, provenance, inspect = inspectElf }
     const item = entries.get(file);
     if (!item?.elf || REQUIRED_EXECUTABLES.includes(file) && !(item.mode & 0o111)) fail('LINUX_REQUIRED_NATIVE_MISSING', file);
   }
-  if (!/^JAVA_VERSION="21\./m.test(fs.readFileSync(path.join(root, 'jre/release'), 'utf8'))) fail('LINUX_JAVA_21_REQUIRED');
+  if (!/^JAVA_VERSION="25\./m.test(fs.readFileSync(path.join(root, 'jre/release'), 'utf8'))) fail('LINUX_JAVA_25_REQUIRED');
   // Existing common extension SQL/control graph gate applies to the Linux layout too.
   require('./native-runtime-policy.cjs').verifyPostgresExtensions(root, 'postgres/share');
   if (!provenance || provenance.format !== 1 || provenance.platform !== 'linux' || provenance.arch !== 'x64'

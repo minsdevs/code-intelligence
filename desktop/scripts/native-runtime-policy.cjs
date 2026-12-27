@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
-const POLICY = Object.freeze({ minimumSystemVersion: '13.0', javaMajor: 21, architecture: 'arm64' });
+const POLICY = Object.freeze({ minimumSystemVersion: '13.0', javaMajor: 25, architecture: 'arm64' });
 const LIMITS = Object.freeze({ files: 100000, natives: 4096, fileBytes: 256 * 1024 * 1024,
   outputBytes: 1024 * 1024, depth: 64, findings: 1000 });
 const MACHO = new Set(['feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca']);

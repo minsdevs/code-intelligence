@@ -24,7 +24,7 @@ function javaMajor(home) {
 }
 function selectAdoptiumPackage(payload) {
   assert.ok(Array.isArray(payload) && payload.length > 0 && payload.length <= 16, 'Invalid Adoptium response');
-  const asset = payload.find(item => item?.vendor === 'eclipse' && item?.version?.major === 21
+  const asset = payload.find(item => item?.vendor === 'eclipse' && item?.version?.major === 25
     && item?.binary?.architecture === 'aarch64' && item.binary.os === 'mac'
     && item.binary.image_type === 'jdk' && item.binary.jvm_impl === 'hotspot');
   const pkg = asset?.binary?.package;
@@ -38,13 +38,13 @@ function selectAdoptiumPackage(payload) {
 }
 function resolveJavaHome(root, commandEnvironment) {
   for (const candidate of [process.env.JAVA_HOME, (() => {
-    try { return execFileSync('/usr/libexec/java_home', ['-v', '21'], { encoding: 'utf8', timeout: 5000,
+    try { return execFileSync('/usr/libexec/java_home', ['-v', '25'], { encoding: 'utf8', timeout: 5000,
       env: commandEnvironment, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { return null; }
   })()]) {
     const observed = javaMajor(candidate);
-    if (observed?.major === 21) return observed.home;
+    if (observed?.major === 25) return observed.home;
   }
-  const api = 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=aarch64&image_type=jdk&os=mac&vendor=eclipse';
+  const api = 'https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=aarch64&image_type=jdk&os=mac&vendor=eclipse';
   const networkEnvironment = { ...commandEnvironment };
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {
     if (process.env[key]) networkEnvironment[key] = process.env[key];
@@ -65,7 +65,7 @@ function resolveJavaHome(root, commandEnvironment) {
   run('/usr/bin/tar', ['-xzf', archive, '--strip-components=1', '-C', destination], { env: commandEnvironment });
   fs.unlinkSync(archive);
   const observed = javaMajor(path.join(destination, 'Contents', 'Home'));
-  assert.equal(observed?.major, 21, 'Downloaded JDK 21 did not identify as Java 21');
+  assert.equal(observed?.major, 25, 'Downloaded JDK 25 did not identify as Java 25');
   return observed.home;
 }
 
