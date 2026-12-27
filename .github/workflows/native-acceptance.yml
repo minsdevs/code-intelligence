@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - name: Prepare disposable native UI display
         timeout-minutes: 2
         shell: bash
@@ -169,7 +169,7 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - name: Run real native boundaries under a new standard-user token
         # Allow up to 2 minutes of logon, 60 minutes of work, then owned cleanup.
         timeout-minutes: 80

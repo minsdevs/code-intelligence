@@ -53,7 +53,7 @@ A missing relation does not prove that a change has no impact.
 
 The browser-based local workspace is the easiest way to try it.
 
-**Requirements:** Docker with `docker compose` (running), Node.js 24, JDK 21 or newer.
+**Requirements:** Docker with `docker compose` (running), Node.js 24, JDK 21 or newer (the build downloads its own Java 25 if you do not have one).
 
 ```bash
 git clone https://github.com/minsdevs/code-intelligence.git
@@ -163,7 +163,7 @@ docs/               Product plan, audits, release runbooks
 
 | Part | Tech |
 |---|---|
-| Backend | Java 21, Spring Boot, Spring Security, JPA, Flyway, JGit, JavaParser |
+| Backend | Java 25, Spring Boot, Spring Security, JPA, Flyway, JGit, JavaParser |
 | Data | PostgreSQL 16 + pgvector, Redis 7 |
 | Frontend | React 19, TypeScript (strict), Vite, Tailwind CSS v4, TanStack Query, Zustand, React Flow |
 | Analyzer sidecars | NestJS, ts-morph (TypeScript Compiler API), tree-sitter |

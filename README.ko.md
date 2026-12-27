@@ -52,7 +52,7 @@
 
 브라우저 기반 로컬 워크스페이스로 가장 쉽게 써 볼 수 있습니다.
 
-**필요한 것:** 실행 중인 Docker(`docker compose` 포함), Node.js 24, JDK 21 이상.
+**필요한 것:** 실행 중인 Docker(`docker compose` 포함), Node.js 24, JDK 21 이상(Java 25가 없으면 빌드가 직접 내려받습니다).
 
 ```bash
 git clone https://github.com/minsdevs/code-intelligence.git
@@ -162,7 +162,7 @@ docs/               제품 기획, 감사, 릴리스 런북
 
 | 부분 | 기술 |
 |---|---|
-| Backend | Java 21, Spring Boot, Spring Security, JPA, Flyway, JGit, JavaParser |
+| Backend | Java 25, Spring Boot, Spring Security, JPA, Flyway, JGit, JavaParser |
 | Data | PostgreSQL 16 + pgvector, Redis 7 |
 | Frontend | React 19, TypeScript (strict), Vite, Tailwind CSS v4, TanStack Query, Zustand, React Flow |
 | 분석기 sidecar | NestJS, ts-morph (TypeScript Compiler API), tree-sitter |
