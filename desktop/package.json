@@ -21,13 +21,13 @@
   },
   "dependencies": {
     "@peculiar/asn1-schema": "3.3.0",
-    "@peculiar/x509": "3.1.0",
+    "@peculiar/x509": "3.1.1",
     "asn1js": "4.1.0",
     "reflect-metadata": "0.2.2"
   },
   "devDependencies": {
     "electron": "45.8.2",
-    "electron-builder": "26.15.3"
+    "electron-builder": "26.18.0"
   },
   "overrides": {
     "app-builder-lib@26.15.3": {
