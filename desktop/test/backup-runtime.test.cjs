@@ -647,12 +647,44 @@ for (const where of ['drain', 'db.quiescent', 'product.origin', 'export.rows', '
     assert.equal(f.trace.includes('resume'), false); assert.equal(f.trace.includes('db.swap.before'), false); assert.equal(f.trace.filter(x => x === 'failure').length, 1);
     if (['pg.prepare', 'merge', 'journal.seal'].includes(where)) {
       const tx = (await f.transactions())[0]; assert.ok((await fs.stat(path.join(tx, 'checkpoint.cibackup'))).size > 0);
-      assert.ok((await fs.stat(path.join(tx, 'checkpoint', 'payload.bin'))).size > 0);
+      // Without a recovery record nothing would remove the decrypted copy later.
+      if (where === 'pg.prepare') await assert.rejects(fs.stat(path.join(tx, 'checkpoint', 'payload.bin')), { code: 'ENOENT' });
+      else assert.ok((await fs.stat(path.join(tx, 'checkpoint', 'payload.bin'))).size > 0);
     }
     const beforeClose = copy(f.events); const records = await f.recordState(); assert.deepEqual(f.events, beforeClose);
     if (['merge', 'journal.seal'].includes(where)) assert.ok(records.active);
   });
 }
+
+for (const where of ['gateway.acquired', 'drain', 'export.measure', 'export.rows', 'worker.export', 'pg.prepare']) {
+  test(`restore failure at ${where} before a recovery record leaves no decrypted payload`, async t => {
+    const f = await fixture(t), archive = await f.archive(), selected = await fs.readFile(archive);
+    f.fail(where); await rejects(f.runtime.restore(archive)); await f.intact();
+    assert.equal(f.trace.filter(x => x === 'failure').length, 1);
+    const [tx] = await f.transactions();
+    for (const name of ['incoming', 'checkpoint']) {
+      await assert.rejects(fs.stat(path.join(tx, name, 'payload.bin')), { code: 'ENOENT' });
+    }
+    // The encrypted copies stay for inspection.
+    assert.deepEqual(await fs.readFile(path.join(tx, 'input', 'archive.cibackup')), selected);
+    assert.equal((await fs.readdir(tx)).includes('checkpoint.cibackup'), where === 'pg.prepare');
+    assert.deepEqual(await fs.readFile(archive), selected);
+    assert.equal((await f.recordState()).active, null);
+  });
+}
+
+test('a replaced payload is preserved when a failure before the recovery record removes the decrypted ones', async t => {
+  const f = await fixture(t), archive = await f.archive();
+  f.hooks.set('pg.prepare', async () => {
+    const [tx] = await f.transactions(), file = path.join(tx, 'incoming', 'payload.bin');
+    await fs.rename(file, `${file}.moved`); await regular(file, 'replacement');
+    throw new Error('synthetic failure');
+  });
+  await rejects(f.runtime.restore(archive)); await f.intact();
+  const [tx] = await f.transactions();
+  assert.equal(await fs.readFile(path.join(tx, 'incoming', 'payload.bin'), 'utf8'), 'replacement');
+  await assert.rejects(fs.stat(path.join(tx, 'checkpoint', 'payload.bin')), { code: 'ENOENT' });
+});
 
 for (const where of ['db.swap.after', 'product.revoke', 'channel.rotate', 'prepareResume', 'journal.complete']) {
   test(`restore failure at ${where} rolls back A identities while preserving B seal, checkpoint and both images`, async t => {

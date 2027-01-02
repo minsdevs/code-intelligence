@@ -300,6 +300,21 @@ async function copySelectedFile(selected, destination, created) {
     // Validate every old and current attempt before removing the first known plaintext file.
     for (const item of plans) await removeOwnedPayload(item.root, { sha256: item.sha256, identity: item.identity });
   }
+  async function removeUnrecordedPlaintext(owned) {
+    // Once a recovery record exists, its identities decide what may be removed. Before that,
+    // no later recovery or collection knows these files, so they would stay decrypted for good.
+    if ((await records.read()).active) return;
+    for (const [file, expected] of owned) {
+      if (path.basename(file) !== 'payload.bin') continue;
+      try {
+        const parent = path.dirname(file);
+        if (identity(await directory(parent)) !== owned.get(parent)?.identity || await missing(file)) continue;
+        const stat = await fs.lstat(file, { bigint: true }); privateStat(stat, false);
+        if (identity(stat) !== expected.identity) continue;
+        await fs.unlink(file); await sync(parent);
+      } catch { /* A file that is no longer ours is preserved. The other one is still removed. */ }
+    }
+  }
   async function inspectPayload(root) {
     const inventory = createBackupSourceInventory(), costs = createBackupCostCollector(installationId);
     const git = [], vault = []; let summary;
@@ -356,12 +371,13 @@ async function copySelectedFile(selected, destination, created) {
       if (failure) throw failure;
     }
   }
-  async function exportCurrent(root, lease) {
+  async function exportCurrent(root, lease, created = async () => {}) {
     const writer = await createBackupPayload({ root, installationId, minimumVersion: runningBuild, windowsBoundary,
       ...(lease ? { beforeWrite: bytes => lease.consume('checkpointPayload', bytes) } : {}) });
     const inventory = createBackupSourceInventory(); const costs = createBackupCostCollector(installationId);
     let db, worker, sourceReader;
     try {
+      await created(path.join(root, 'payload.bin'));
       db = await ports.openExport();
       const summary = await db.exportRows({ writeRow: async row => { inventory.add(row); costs.add(row); await writer.writeRow(row); } });
       await writer.writeDatabase(summary); const sources = inventory.finish();
@@ -767,9 +783,13 @@ async function copySelectedFile(selected, destination, created) {
       const originalSources = await sourceIdentities();
       enter('CAPACITY');
       ({ capacity, lease } = await beginCapacity(database, transactionId, { kind, root, destinationRoot, archived }));
-      const checkpoint = await fresh(root, 'checkpoint');
+      const checkpoint = await ownDirectory(root, 'checkpoint');
       enter('CHECKPOINT_EXPORT');
-      currentExport = await exportCurrent(checkpoint, lease);
+      currentExport = await exportCurrent(checkpoint, lease, async file => {
+        // The Windows writer may publish the final name only when it is complete.
+        if (!await missing(file)) owned.set(file, { directory: false, identity: identity(await fs.lstat(file, { bigint: true })) });
+      });
+      owned.set(path.join(checkpoint, 'payload.bin'), { directory: false, identity: currentExport.payloadIdentity });
       enter('CHECKPOINT_ARCHIVE');
       await encrypt(checkpoint, root, 'checkpoint.cibackup', lease, 'checkpointArchive');
       payload ||= checkpoint;
@@ -891,6 +911,7 @@ async function copySelectedFile(selected, destination, created) {
       }
       let stopped = false;
       try { await ports.failure({ transactionId, prepared, sealed }); stopped = true; } catch {}
+      if (!prepared) try { await removeUnrecordedPlaintext(owned); } catch { /* An unreadable record keeps every file. */ }
       const pending = journal.snapshot().pendingMaintenance;
       if (stopped && swapAttempted && sourceSwap && dbPlan && sealed && pending?.transactionId === transactionId) {
         try {

@@ -102,6 +102,13 @@ jobs:
                       message = ' '.join(failure.get('message', '').split())[:1000]
                       print(f"- {case.get('classname')}::{case.get('name')}: {message}")
           PY
+      # Lives here and not in the desktop job because this image ships PostgreSQL 16.
+      - name: Backup restore sessions (real PostgreSQL 16)
+        if: ${{ !cancelled() }}
+        working-directory: desktop
+        env:
+          CI_BACKUP_SESSIONS_PG_BIN: /usr/lib/postgresql/16/bin
+        run: node --test test/backup-sessions.test.cjs
       - name: Install source-viewer gate dependencies
         working-directory: frontend
         run: |

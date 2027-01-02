@@ -36,7 +36,7 @@ around any file or symbol you pick. Core exploration works without AI.
 | **Search and trace** | Search structured results for a snapshot, then follow a file or symbol to nearby calls, dependencies and flows. |
 | **Snapshot-backed source** | Every result links to the source retained for that analysis snapshot, so evidence does not drift when the code changes. |
 | **Compare and review** | Compare snapshots, mark findings (`NEEDS_REVIEW`, `ACCEPTED`, `FALSE_POSITIVE`, `RESOLVED`), keep notes, and export summaries as Markdown or JSON. |
-| **Optional AI** | Ask questions about approved, masked context. Each desktop request is reviewed and approved with a spending limit. |
+| **Optional AI** | Ask questions about approved, masked context. Each desktop request is reviewed and approved within daily and monthly token limits. The app does not limit money. |
 
 Static relations are **evidence-backed candidates**, not proof of runtime behavior.
 A missing relation does not prove that a change has no impact.
